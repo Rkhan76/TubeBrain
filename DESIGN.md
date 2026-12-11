@@ -6,10 +6,14 @@ Status: draft v1. LLM aur embedding provider abhi **tay nahi hai**. Design me in
 
 ## 1. Goal
 
-User YouTube video ya playlist ka link deta hai. System:
+User content do tareeke se de sakta hai:
+- **A. YouTube link** (video ya playlist).
+- **B. Apni file upload** (video/audio file, ya kai files ka set jo ek "playlist" ban jata hai). Ye A ka **fallback** bhi hai: agar YouTube se kisi bhi wajah se fetch fail ho (region block, age/login wall, yt-dlp break, private/removed video), to user wahi video khud download karke upload kar sakta hai aur baaki sab same rehta hai.
+
+System:
 1. Audio/transcript nikalta hai, chunks me todta hai, embeddings DB me rakhta hai.
-2. User jab sawaal poochta hai, agent sirf **us user ke** videos me dhoondhkar jawab deta hai.
-3. Jawab ke saath citation: **kaunsa video, kaunsa timestamp** (clickable, frontend ke player me wahi second par seek).
+2. User jab sawaal poochta hai, agent sirf **us user ke** videos/audios me dhoondhkar jawab deta hai.
+3. Jawab ke saath citation: **kaunsa video/audio, kaunsa timestamp** (clickable, frontend ke player me wahi second par seek).
 4. Auth: signup/login, har user ki apni playlists.
 
 Non-goals (v1): live streams, YouTube comments, video frames/visual understanding, multi-language translation.
@@ -60,7 +64,9 @@ Dhyaan: embedding model badalne par vector dimension badal jata hai. Isliye `chu
 
 ## 4. Ingestion pipeline (detail)
 
-Input: URL. Steps:
+Input: **YouTube URL** ya **uploaded file(s)**. Dono source `source_type` (`youtube` | `upload`) se alag hote hain aur transcript step ke baad pipeline same hai (chunk → embed → store). Upload ka detail 4.1 me.
+
+Steps (YouTube path):
 
 1. **URL classify**: video / playlist / invalid. `yt-dlp --flat-playlist` se playlist ke video IDs aur metadata (title, duration, channel, thumbnail).
 2. **Dedup**: `(user_id, youtube_video_id)` pehle se ready hai to skip. Video ka transcript/chunks global cache ho sakte hain (do users same video add karein to dobara process na ho), par access control user-wise rahega. Detail 7.2 me.
@@ -81,12 +87,36 @@ Input: URL. Steps:
 
 Idempotency: job dobara chale to purane chunks delete karke fresh insert (ya same hash par skip). Ek video ke beech me crash hone par half-data na bache, isliye insert transaction me hoga.
 
+### 4.1 Upload path (video/audio file ya playlist)
+
+Flow:
+
+1. **Upload**: `POST /uploads` (multipart). Bade files ke liye chunked/resumable upload (ya presigned URL agar object storage use hua). Ek ya kai files ek saath; kai files ho to user ek playlist title deta hai, to ek `playlist` ban jata hai (`source_type=upload`, `source_url` null). Files ka order `position` me.
+2. **Validate** (server par, client par nahi):
+   - Extension ke saath **magic bytes / `ffprobe`** se asli type check. Allowed: mp4, mkv, webm, mov, mp3, m4a, wav, ogg, flac, aac.
+   - Size limit aur duration limit (jaise max 2 GB/file, max 3 ghante, per-user total quota).
+   - `ffprobe` fail ya audio stream na ho to reject, saaf error ke saath.
+3. **Store**: original file private storage me (local disk v1, baad me S3/MinIO). Path user-scoped, user ko seedha public URL nahi milega (citation player ke liye signed, short-lived URL).
+4. **Audio extract**: video ho to `ffmpeg` se mono 16 kHz audio nikalo (Whisper-friendly). Audio ho to normalize karke wahi.
+5. **Transcribe**: uploads me captions nahi hote, isliye **hamesha Transcriber (Whisper/ASR)** chalega. `transcript_source = asr`. Lambe audio ko ~30 s ke overlapping windows/VAD chunks me todkar transcribe karo, phir timestamps ko poore file ke hisaab se offset karo, warna timestamps galat honge.
+6. Uske baad **Cleaning → Chunking → Embed → Store** bilkul YouTube wale steps jaise. Status machine me `transcribing` step lamba hoga, UI me progress dikhana hai.
+7. **Metadata**: title = filename (user edit kar sakta hai), duration `ffprobe` se, thumbnail optional (video ka ek frame).
+
+Dedup: file ka **SHA-256 hash** per-user check hota hai, same user same file dobara upload kare to skip. **Global shared cache upload par lagu nahi hota** (7.2 dekho): upload private data hai, kisi doosre user ke saath share nahi hoga, chahe hash same ho.
+
+YouTube-fail fallback UX: `ingestion_jobs` fail ho aur error YouTube-fetch type ka ho (blocked/unavailable/yt-dlp error) to UI me "Fetch fail hua, file upload karein" ka button aaye. Upload ke baad video ko usi playlist slot me attach kar sakte hain, taaki playlist ka order na bigde.
+
 ## 5. Data model (PostgreSQL)
 
 ```
 users            id, email (unique), password_hash, created_at
-playlists        id, user_id → users, title, source_url, youtube_playlist_id, created_at
-videos           id, youtube_video_id (unique), title, channel, duration_sec,
+playlists        id, user_id → users, title, source_type (youtube|upload),
+                 source_url (nullable), youtube_playlist_id (nullable), created_at
+videos           id, source_type (youtube|upload),
+                 youtube_video_id (nullable; unique jahan not null),
+                 owner_user_id (nullable; upload ke liye set, youtube ke liye null),
+                 file_path, file_sha256, mime_type, file_size_bytes,   -- sirf upload
+                 title, channel, duration_sec,
                  thumbnail_url, transcript_source (captions|asr), status,
                  error_message, created_at
 playlist_videos  playlist_id, video_id, position          -- many-to-many
@@ -100,11 +130,15 @@ messages         id, conversation_id, role, content, citations jsonb, created_at
 ingestion_jobs   id, user_id, video_id, status, attempts, error, timestamps
 ```
 
-Indexes: `chunks.embedding` par HNSW, `chunks.tsv` par GIN, `chunks(video_id)`.
+Indexes: `chunks.embedding` par HNSW, `chunks.tsv` par GIN, `chunks(video_id)`, `videos(owner_user_id, file_sha256)` (upload dedup).
+
+Constraint: `source_type='upload'` ho to `owner_user_id` NOT NULL aur `youtube_video_id` NULL; `source_type='youtube'` ho to ulta.
 
 **Access control rule**: koi bhi retrieval query hamesha is tarah filter hogi:
 `chunks.video_id IN (select video_id from user_videos where user_id = :current_user [and playlist filter])`.
 Ye filter application me nahi, retrieval function ke andar hardcode hoga, taaki agent/tool galti se bhi bypass na kar sake. `user_id` LLM se kabhi nahi aayega, hamesha auth session se.
+
+Upload videos ke liye bhi `user_videos` row banegi (owner ke liye), aur `owner_user_id` se doosri check hogi: upload video sirf uske owner ko dikhe, `user_videos` me galti se kisi aur ka row aa jaye tab bhi.
 
 ## 6. Agent design
 
@@ -157,10 +191,13 @@ Ye loop khud likhne se tool calling, state, termination aur error handling samaj
   "answer": "Isme batate hain ki ... [1]",
   "citations": [
     {"n": 1, "video_id": "abc123", "title": "...", "start_sec": 754,
-     "end_sec": 790, "url": "https://youtu.be/abc123?t=754", "snippet": "..."}
+     "end_sec": 790, "source_type": "youtube",
+     "url": "https://youtu.be/abc123?t=754", "snippet": "..."}
   ]
 }
 ```
+
+Upload source me `url` YouTube link nahi hota. Wahan `source_type: "upload"` aur `media_url` (signed, short-lived, `GET /videos/{id}/media`) aata hai, aur frontend HTML5 player me `currentTime = start_sec` set karta hai.
 
 Citation hum **retrieved chunks se code me banayenge**, LLM se timestamp likhwana nahi hai (LLM timestamp bana sakta hai). LLM sirf `[n]` marker lagata hai, aur `n` ko hum chunk metadata se map karte hain.
 
@@ -176,13 +213,19 @@ Citation hum **retrieved chunks se code me banayenge**, LLM se timestamp likhwan
 
 Option A: har user ke liye video alag process (simple, par kharcha double).
 Option B: `videos` + `chunks` global, `user_videos` se access (kam kharcha, thoda complex).
-**v1 ke liye B**, kyunki schema upar already aisa hai, aur public video ka transcript private data nahi hai.
+**v1 ke liye B, sirf YouTube videos ke liye**, kyunki schema upar already aisa hai, aur public video ka transcript private data nahi hai.
+
+**Upload files is cache se bahar hain**: wo private user data hain, isliye hamesha per-user (`owner_user_id`), kabhi dusre user ke saath share nahi, na hi hash match par reuse.
 
 ## 8. API endpoints (v1)
 
 ```
 POST /auth/signup            POST /auth/login          POST /auth/refresh
 POST /ingest                 body: {url}   → {playlist_id | video_id, job_ids}
+POST /uploads                multipart: files[], optional playlist_title / playlist_id
+                             → {playlist_id?, video_ids, job_ids}
+POST /videos/{id}/replace-upload   failed YouTube video ki jagah file attach (fallback)
+GET  /videos/{id}/media      signed URL redirect, sirf owner (upload player ke liye)
 GET  /playlists              GET /playlists/{id}       DELETE /playlists/{id}
 GET  /videos/{id}/status
 POST /chat                   body: {conversation_id?, playlist_id?, message}  → SSE stream
@@ -194,8 +237,10 @@ GET  /conversations          GET /conversations/{id}/messages
 Stack: React Router, TanStack Query (API + ingestion status polling), Tailwind (+ shadcn/ui), YouTube IFrame Player API, streaming chat `fetch` + `ReadableStream` (SSE).
 
 - Pages: login/signup, dashboard (playlists + ingestion status), playlist page, chat page.
-- Chat page: ek taraf chat, doosri taraf **YouTube IFrame Player**.
-- Citation par click → `player.seekTo(start_sec)`.
+- Add-content dialog me do tab: **YouTube link** | **Upload files** (drag-and-drop, multi-file, upload progress bar, resumable).
+- Fail hui YouTube video par "Upload file instead" button (fallback, 4.1).
+- Chat page: ek taraf chat, doosri taraf player. `source_type=youtube` to **YouTube IFrame Player**, `upload` to **HTML5 `<video>/<audio>`** (signed media URL).
+- Citation par click → YouTube: `player.seekTo(start_sec)`, upload: `media.currentTime = start_sec`. Ek `Player` wrapper component dono ko chhupayega.
 - Streaming answer (SSE), ingestion progress bar.
 
 ## 10. Observability aur evaluation
@@ -216,6 +261,11 @@ Stack: React Router, TanStack Query (API + ingestion status polling), Tailwind (
 - Prompt injection: transcript content untrusted, tools read-only hain (agent koi destructive action nahi kar sakta).
 - Per-user data isolation par automated test: user A ke token se user B ke video par query karo, kuch nahi aana chahiye.
 - Worker me download size/duration limit (jaise max 3 ghante ka video), taaki koi system na bhar de.
+- **Upload security**: size cap (streaming ke dauran enforce, poora file memory me nahi), magic-bytes/`ffprobe` type check, filename sanitize (path traversal nahi, storage me random UUID naam), per-user storage quota, upload endpoint par rate limit.
+- `ffmpeg/ffprobe` untrusted file par chalta hai: worker ko limited resources (timeout, memory cap, non-root, network band) me chalao.
+- Uploaded media sirf signed short-lived URL se serve ho, owner check ke baad. Static public folder me kabhi nahi.
+- Delete par file storage se bhi hatao (DB row ke saath), warna orphan files bachengi.
+- Isolation test me upload bhi shamil: user A ki upload file user B ke token se na query ho, na media URL se khule.
 
 ## 12. Repo structure (proposed)
 
@@ -227,7 +277,9 @@ Youtube-rag-finding/
 │  │  ├─ core/           config, security, logging
 │  │  ├─ db/             models, migrations (alembic)
 │  │  ├─ providers/      llm/, embedding/, transcriber/  (interfaces + implementations)
-│  │  ├─ ingestion/      youtube.py, transcript.py, chunker.py, pipeline.py
+│  │  ├─ ingestion/      youtube.py, upload.py, media.py (ffmpeg/ffprobe),
+│  │  │                  transcript.py, chunker.py, pipeline.py
+│  │  ├─ storage/        local disk / S3 interface, signed URLs
 │  │  ├─ retrieval/      vector.py, keyword.py, fusion.py, rerank.py
 │  │  ├─ agent/          loop.py, tools.py, prompts.py   (baad me graph.py)
 │  │  └─ workers/        tasks.py
@@ -245,6 +297,7 @@ Youtube-rag-finding/
 |---|---|---|
 | 1 | CLI: ek video → transcript → chunks → pgvector → query | pipeline basics, chunking, embeddings |
 | 2 | Playlist, FastAPI, queue + worker, status | async jobs, retries, idempotency |
+| 2b | File upload (video/audio, multi-file playlist), ffmpeg extract, Whisper, YouTube-fail fallback | file handling, long-audio ASR, private storage |
 | 3 | Raw agent loop, tools, hybrid search, rerank, citations | tool calling, retrieval quality |
 | 4 | Auth, multi-tenancy, quotas | security, data isolation |
 | 5 | LangGraph port, conversation memory, streaming | frameworks vs raw, state mgmt |
@@ -258,4 +311,7 @@ Youtube-rag-finding/
 - [ ] Reranker (local cross-encoder ya API)
 - [ ] Transcription fallback: local faster-whisper (GPU chahiye?) ya API
 - [ ] Deploy target (local Docker only, ya cloud)
-- [ ] ffmpeg install (Windows par abhi nahi hai, audio fallback ke liye zaroori)
+- [ ] ffmpeg install (Windows par abhi nahi hai). Ab **zaroori** hai: upload path ke liye aur audio fallback dono ke liye
+- [ ] Upload storage: local disk (v1) ya S3/MinIO; original file hamesha rakhni hai ya transcript ke baad sirf audio?
+- [ ] Upload limits: max file size, max duration, per-user storage quota
+- [ ] Transcription ab har upload par chalega, isliye ASR ka cost/time (local faster-whisper vs API) ab core decision hai
