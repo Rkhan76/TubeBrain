@@ -1,0 +1,68 @@
+# Hybrid search: vector + keyword, combined with RRF, giving citation-ready results.
+# (No reranker yet; it is an open decision in DESIGN.md. It would go after fusion later.)
+#
+# TODO(auth): for now search covers all videos. Once auth arrives, the filter for the user's videos
+# will be hardcoded right here, inside this function (DESIGN.md Section 5), not via the agent/tool.
+
+from dataclasses import dataclass
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.db.models import Chunk, Video
+from app.providers.embedding import get_embedder
+from app.retrieval.fusion import rrf
+from app.retrieval.keyword import keyword_search
+from app.retrieval.vector import vector_search
+
+CANDIDATES = 30   # this many candidates from each search; after fusion only top_k remain
+
+
+@dataclass
+class SearchHit:
+    chunk_id: int
+    video_id: int
+    youtube_video_id: str
+    video_title: str | None
+    text: str
+    start_sec: float
+    end_sec: float
+    url: str   # YouTube link that starts at that same second
+
+
+def hybrid_search(
+    db: Session,
+    query: str,
+    top_k: int = 8,
+    video_ids: list[int] | None = None,
+) -> list[SearchHit]:
+    query_vector = get_embedder().embed_query(query)
+
+    by_meaning = vector_search(db, query_vector, CANDIDATES, video_ids)
+    by_words = keyword_search(db, query, CANDIDATES, video_ids)
+    best_ids = rrf([by_meaning, by_words])[:top_k]
+    if not best_ids:
+        return []
+
+    rows = db.execute(
+        select(Chunk, Video)
+        .join(Video, Video.id == Chunk.video_id)
+        .where(Chunk.id.in_(best_ids))
+    ).all()
+    by_id = {chunk.id: (chunk, video) for chunk, video in rows}
+
+    hits = []
+    for chunk_id in best_ids:   # keep the fusion order
+        chunk, video = by_id[chunk_id]
+        hits.append(SearchHit(
+            chunk_id=chunk.id,
+            video_id=video.id,
+            youtube_video_id=video.youtube_video_id,
+            video_title=video.title,
+            text=chunk.text,
+            start_sec=chunk.start_sec,
+            end_sec=chunk.end_sec,
+            # Citations are built in code, not by the LLM (DESIGN.md 6.5)
+            url=f"https://youtu.be/{video.youtube_video_id}?t={int(chunk.start_sec)}",
+        ))
+    return hits

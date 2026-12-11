@@ -1,0 +1,113 @@
+from datetime import datetime
+
+from pgvector.sqlalchemy import Vector
+from sqlalchemy import (
+    Computed,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from app.core.config import settings
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Video(Base):
+    __tablename__ = "videos"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    youtube_video_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    title: Mapped[str | None]
+    channel: Mapped[str | None]
+    duration_sec: Mapped[int | None]
+    # Progress counts (to show live in the frontend). Reset when a new run starts.
+    segment_count: Mapped[int | None]    # segments of the transcript
+    chunk_count: Mapped[int | None]      # total chunks after chunking
+    embedded_count: Mapped[int | None]   # how many chunks have been embedded so far
+    # queued -> transcribing -> chunking -> embedding -> ready / failed
+    status: Mapped[str] = mapped_column(String(32), default="queued")
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Playlist(Base):
+    __tablename__ = "playlists"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str | None]
+    source_url: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class PlaylistVideo(Base):
+    """Many-to-many: one playlist has many videos, one video can be in many playlists."""
+    __tablename__ = "playlist_videos"
+
+    playlist_id: Mapped[int] = mapped_column(ForeignKey("playlists.id"), primary_key=True)
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id"), primary_key=True)
+    position: Mapped[int]
+
+
+class VideoTranscript(Base):
+    """The cleaned transcript of one video. Chunking builds chunks from this."""
+    __tablename__ = "video_transcripts"
+
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id"), primary_key=True)
+    source: Mapped[str] = mapped_column(String(16))      # "manual" | "auto"
+    language: Mapped[str] = mapped_column(String(32))
+    # [{"start": 0.0, "end": 4.2, "text": "..."}, ...]
+    segments: Mapped[list] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Chunk(Base):
+    """One piece of a transcript: the real unit of search. Citations are built from its start_sec."""
+    __tablename__ = "chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    video_id: Mapped[int] = mapped_column(
+        ForeignKey("videos.id", ondelete="CASCADE"), index=True
+    )
+    chunk_index: Mapped[int]
+    text: Mapped[str] = mapped_column(Text)
+    start_sec: Mapped[float]
+    end_sec: Mapped[float]
+    word_count: Mapped[int]
+    # Vector size comes from EMBEDDING_DIM in .env. If the model changes, this column has to change
+    # and the chunks must be re-embedded (old and new vectors can't be mixed).
+    embedding: Mapped[list[float]] = mapped_column(Vector(settings.embedding_dim))
+    embedding_model: Mapped[str] = mapped_column(String(128))
+    # For keyword search: Postgres generates it from the text itself ('simple' = no English stemming,
+    # which suits Hindi)
+    tsv: Mapped[str | None] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('simple', text)", persisted=True)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("video_id", "chunk_index"),
+        # For vector search (cosine distance)
+        Index(
+            "ix_chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        # For keyword search
+        Index("ix_chunks_tsv", "tsv", postgresql_using="gin"),
+    )

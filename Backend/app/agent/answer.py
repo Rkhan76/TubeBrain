@@ -1,0 +1,114 @@
+# ---------------------------------------------------------------
+# Plain RAG: question -> search -> chunks to the LLM -> answer + citations. The LLM is called only once
+# (to save the free limit). Later an agent loop will take its place.
+#
+# Two forms: answer_question (full answer at once) and stream_answer (in pieces, for the UI).
+#
+# Citations are built in code: the LLM only writes [n], and we map n to the search hits.
+# We never ask the LLM to write timestamps/links (it could get them wrong), DESIGN.md 6.5.
+# ---------------------------------------------------------------
+
+import re
+from collections.abc import Iterator
+
+from sqlalchemy.orm import Session
+
+from app.agent.language import detect_language
+from app.agent.prompts import NO_CONTEXT_ANSWER, SYSTEM_PROMPT
+from app.core.config import settings
+from app.db.session import SessionLocal
+from app.providers.llm import get_llm
+from app.retrieval.search import SearchHit, hybrid_search
+
+
+def _mmss(sec: float) -> str:
+    m, s = divmod(int(sec), 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _build_messages(question: str, hits: list[SearchHit]) -> list[dict[str, str]]:
+    context = "\n\n".join(
+        f"[{n}] Video: {hit.video_title or hit.youtube_video_id} @ {_mmss(hit.start_sec)}\n{hit.text}"
+        for n, hit in enumerate(hits, start=1)
+    )
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"<context>\n{context}\n</context>\n\n"
+                f"Question: {question}\n\n"
+                # Even if the transcript is Hindi, the answer should come in the question's language
+                f"Answer language: {detect_language(question)}. "
+                "Write the whole answer in this language, even if the context is in another language."
+            ),
+        },
+    ]
+
+
+def _cited_numbers(answer: str, max_n: int) -> list[int]:
+    """Sorted list of the numbers like [1], [2], [1, 3] that appear in the answer (valid ones only)."""
+    numbers: set[int] = set()
+    for group in re.findall(r"\[([\d,\s]+)\]", answer):
+        numbers.update(int(x) for x in re.findall(r"\d+", group))
+    return sorted(n for n in numbers if 1 <= n <= max_n)
+
+
+def _citations(answer: str, hits: list[SearchHit]) -> list[dict]:
+    return [
+        {
+            "n": n,
+            "video_id": hits[n - 1].video_id,
+            "youtube_video_id": hits[n - 1].youtube_video_id,
+            "video_title": hits[n - 1].video_title,
+            "start_sec": hits[n - 1].start_sec,
+            "end_sec": hits[n - 1].end_sec,
+            "url": hits[n - 1].url,
+            "snippet": hits[n - 1].text,
+        }
+        for n in _cited_numbers(answer, len(hits))
+    ]
+
+
+def answer_question(db: Session, question: str, video_ids: list[int] | None = None) -> dict:
+    hits = hybrid_search(db, question, top_k=settings.rag_top_k, video_ids=video_ids)
+    if not hits:
+        # If nothing was found at all, there is no point calling the LLM (it also saves tokens)
+        return {"answer": NO_CONTEXT_ANSWER, "citations": []}
+
+    answer = get_llm().complete(_build_messages(question, hits))
+    return {"answer": answer, "citations": _citations(answer, hits)}
+
+
+def stream_answer(question: str, video_ids: list[int] | None = None) -> Iterator[dict]:
+    """Yields events:
+         {"type": "status", "stage": "searching"}                  search started
+         {"type": "status", "stage": "generating", "chunks": 5}    chunks found, model is thinking
+         {"type": "delta", "text": "..."}        next piece of the answer
+         {"type": "done", "citations": [...]}    answer complete, now the sources
+    Errors (LLMError, EmbeddingError) propagate outward; the caller turns them into an event.
+
+    Opens its own DB session and closes it right after the search: the LLM's answer
+    takes a few seconds, and there is no need to hold the DB connection that long."""
+    # First, send one event immediately: this starts the response headers/stream right away, and the UI
+    # can see that work is in progress (search + model load can take a few seconds).
+    yield {"type": "status", "stage": "searching"}
+
+    with SessionLocal() as db:
+        hits = hybrid_search(db, question, top_k=settings.rag_top_k, video_ids=video_ids)
+
+    if not hits:
+        yield {"type": "delta", "text": NO_CONTEXT_ANSWER}
+        yield {"type": "done", "citations": []}
+        return
+
+    # The model "thinks" before answering (no tokens for a few seconds), so tell the UI
+    yield {"type": "status", "stage": "generating", "chunks": len(hits)}
+
+    parts: list[str] = []
+    for piece in get_llm().stream(_build_messages(question, hits)):
+        parts.append(piece)
+        yield {"type": "delta", "text": piece}
+
+    yield {"type": "done", "citations": _citations("".join(parts), hits)}
