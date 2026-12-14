@@ -14,7 +14,6 @@ import AddLink from "./AddLink";
 import { useAuth } from "./auth";
 import Chat from "./Chat";
 import { formatDuration } from "./format";
-import { LogoutIcon } from "./icons";
 import Library from "./Library";
 import Login from "./Login";
 import Logo from "./Logo";
@@ -22,6 +21,7 @@ import PipelineProgress from "./PipelineProgress";
 import { ThemeToggle } from "./theme";
 import { PlayerProvider } from "./Player";
 import Toast, { type ToastData } from "./Toast";
+import UserMenu from "./UserMenu";
 
 const isTerminal = (status: string) => status === "ready" || status === "failed";
 
@@ -189,20 +189,8 @@ function Dashboard() {
             <span className="text-lg font-semibold tracking-tight">TubeBrain</span>
           </div>
           <div className="flex items-center gap-3">
-            <span className="flex items-center gap-2 rounded-full bg-slate-100 py-1 pl-1 pr-3 text-sm text-slate-600">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-indigo-600 text-xs font-semibold uppercase text-white">
-                {user?.email.charAt(0)}
-              </span>
-              <span className="hidden max-w-[16rem] truncate sm:block">{user?.email}</span>
-            </span>
             <ThemeToggle />
-            <button
-              onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
-            >
-              <LogoutIcon />
-              Log out
-            </button>
+            <UserMenu email={user?.email ?? ""} onLogout={logout} />
           </div>
         </div>
       </header>
