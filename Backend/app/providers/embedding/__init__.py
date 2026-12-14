@@ -24,7 +24,7 @@ def get_embedder() -> Embedder:
         from app.providers.embedding.openai_compatible import OpenAICompatibleEmbedder
 
         if not settings.embedding_base_url:
-            raise EmbeddingError("EMBEDDING_BASE_URL .env me set karo")
+            raise EmbeddingError("Set EMBEDDING_BASE_URL in .env")
         return OpenAICompatibleEmbedder(
             settings.embedding_model,
             settings.embedding_dim,

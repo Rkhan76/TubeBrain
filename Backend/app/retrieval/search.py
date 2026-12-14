@@ -1,8 +1,9 @@
 # Hybrid search: vector + keyword, combined with RRF, giving citation-ready results.
 # (No reranker yet; it is an open decision in DESIGN.md. It would go after fusion later.)
 #
-# TODO(auth): for now search covers all videos. Once auth arrives, the filter for the user's videos
-# will be hardcoded right here, inside this function (DESIGN.md Section 5), not via the agent/tool.
+# Access control: every search is limited to the videos the given user has added. The filter lives in
+# vector_search/keyword_search, so no caller (API, agent, tool) can forget it. user_id is required and
+# must come from the login token, never from the request body.
 
 from dataclasses import dataclass
 
@@ -33,13 +34,14 @@ class SearchHit:
 def hybrid_search(
     db: Session,
     query: str,
+    user_id: int,
     top_k: int = 8,
     video_ids: list[int] | None = None,
 ) -> list[SearchHit]:
     query_vector = get_embedder().embed_query(query)
 
-    by_meaning = vector_search(db, query_vector, CANDIDATES, video_ids)
-    by_words = keyword_search(db, query, CANDIDATES, video_ids)
+    by_meaning = vector_search(db, query_vector, user_id, CANDIDATES, video_ids)
+    by_words = keyword_search(db, query, user_id, CANDIDATES, video_ids)
     best_ids = rrf([by_meaning, by_words])[:top_k]
     if not best_ids:
         return []

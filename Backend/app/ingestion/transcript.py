@@ -135,7 +135,7 @@ def get_transcript(youtube_video_id: str) -> Transcript:
 
     picked = _pick_language(info)
     if picked is None:
-        raise NoCaptionsAvailable(f"Video {youtube_video_id} me captions nahi hain")
+        raise NoCaptionsAvailable(f"Video {youtube_video_id} has no captions")
     language, source = picked
 
     # Call 2: download only the chosen language's subtitle file into a temp folder
@@ -158,7 +158,7 @@ def get_transcript(youtube_video_id: str) -> Transcript:
 
         files = list(Path(tmp).glob("*.json3"))
         if not files:
-            raise NoCaptionsAvailable(f"Video {youtube_video_id}: subtitle file nahi mili")
+            raise NoCaptionsAvailable(f"Video {youtube_video_id}: subtitle file not found")
 
         segments = clean_segments(_parse_json3(files[0]))
 

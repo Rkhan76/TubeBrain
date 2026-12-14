@@ -32,7 +32,7 @@ class OpenAICompatibleEmbedder:
             )
             resp.raise_for_status()
         except httpx.HTTPError as e:
-            raise EmbeddingError(f"Embedding API fail: {e}") from e
+            raise EmbeddingError(f"Embedding API failed: {e}") from e
 
         # We do not assume the response order matches the input; we sort by `index`
         items = sorted(resp.json()["data"], key=lambda item: item["index"])

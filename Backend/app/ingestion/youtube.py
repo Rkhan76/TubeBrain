@@ -21,7 +21,7 @@ def classify_url(url: str) -> str:
     parsed = urlparse(url.strip())
 
     if parsed.scheme not in ("http", "https") or parsed.hostname not in ALLOWED_HOSTS:
-        raise InvalidYouTubeURL("Sirf youtube.com / youtu.be ke links allowed hain")
+        raise InvalidYouTubeURL("Only youtube.com and youtu.be links are allowed")
 
     query = parse_qs(parsed.query)
 
@@ -34,7 +34,7 @@ def classify_url(url: str) -> str:
     if parsed.path == "/watch" and "v" in query:
         return "video"
 
-    raise InvalidYouTubeURL("Ye video ya playlist ka link nahi lagta")
+    raise InvalidYouTubeURL("This does not look like a YouTube video or playlist link")
 
 
 def fetch_metadata(url: str) -> dict:

@@ -10,7 +10,7 @@ import httpx
 from app.providers.llm.base import LLMError, LLMRateLimited, Messages
 
 EMPTY_ANSWER_HINT = (
-    "LLM ne khaali jawab diya. LLM_MAX_TOKENS badhao ya LLM_REASONING_EFFORT=low karo."
+    "The model returned an empty answer. Increase LLM_MAX_TOKENS or set LLM_REASONING_EFFORT=low."
 )
 
 
@@ -52,7 +52,7 @@ class OpenAICompatibleLLM:
         if status_code == 429:
             retry = headers.get("retry-after")
             raise LLMRateLimited(
-                "LLM ki free limit pahunch gayi",
+                "The AI model's rate limit was reached",
                 retry_after_sec=float(retry) if retry and retry.replace(".", "").isdigit() else None,
             )
         # The provider's error message is often useful (wrong key, wrong model name)
@@ -62,7 +62,7 @@ class OpenAICompatibleLLM:
         try:
             resp = self._client.post("/chat/completions", json=self._payload(messages))
         except httpx.HTTPError as e:
-            raise LLMError(f"LLM tak pahunch nahi paye: {e}") from e
+            raise LLMError(f"Could not reach the AI model: {e}") from e
 
         self._raise_for_status(resp.status_code, resp.headers, resp.text)
 
@@ -101,7 +101,7 @@ class OpenAICompatibleLLM:
                         got_text = True
                         yield text
         except httpx.HTTPError as e:
-            raise LLMError(f"LLM stream beech me toot gayi: {e}") from e
+            raise LLMError(f"The AI model stream was interrupted: {e}") from e
 
         if not got_text:
             raise LLMError(EMPTY_ANSWER_HINT)

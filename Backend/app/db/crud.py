@@ -1,32 +1,52 @@
 from sqlalchemy import delete, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from app.db.models import Chunk, Playlist, PlaylistVideo, Video, VideoTranscript
+from app.db.models import Chunk, Playlist, PlaylistVideo, UserVideo, Video, VideoTranscript
 
 
-def save_ingest(db: Session, data: dict, source_url: str):
-    """Saves the result of fetch_metadata to the DB. Returns: (playlist | None, videos)."""
+def save_ingest(db: Session, data: dict, source_url: str, user_id: int):
+    """Saves the result of fetch_metadata to the DB for this user. Returns: (playlist | None, videos).
+
+    Videos are shared by everyone: a video that already exists (added by anyone) is reused, so it is
+    never transcribed/embedded twice. What is per-user is only the link (user_videos) and the playlist."""
     videos = []
     for v in data["videos"]:
         # A deleted/private video comes with id None, so skip it
         if not v["youtube_video_id"]:
             continue
 
-        # If the video is already in the DB, don't create it again (dedup)
+        # Insert only if missing. ON CONFLICT DO NOTHING (instead of "check, then insert") so two
+        # users adding the same new video at the same moment can't crash on the unique index.
+        db.execute(
+            pg_insert(Video).values(**v)  # the dict keys match the column names
+            .on_conflict_do_nothing(index_elements=["youtube_video_id"])
+        )
         video = db.scalar(
             select(Video).where(Video.youtube_video_id == v["youtube_video_id"])
         )
-        if video is None:
-            video = Video(**v)  # the dict keys match the column names
-            db.add(video)
         videos.append(video)
+
+    db.flush()  # the new videos have got their ids
+
+    # This user now "has" these videos (no-op for the ones they already had)
+    if videos:
+        db.execute(
+            pg_insert(UserVideo)
+            .values([{"user_id": user_id, "video_id": video.id} for video in videos])
+            .on_conflict_do_nothing()
+        )
 
     playlist = None
     if data["kind"] == "playlist":
-        # If the same playlist link comes again, don't create a new playlist; update the old one
-        playlist = db.scalar(select(Playlist).where(Playlist.source_url == source_url))
+        # If this user adds the same playlist link again, update their old playlist, don't make a new one
+        playlist = db.scalar(
+            select(Playlist).where(
+                Playlist.source_url == source_url, Playlist.user_id == user_id
+            )
+        )
         if playlist is None:
-            playlist = Playlist(title=data["title"], source_url=source_url)
+            playlist = Playlist(user_id=user_id, title=data["title"], source_url=source_url)
             db.add(playlist)
         else:
             playlist.title = data["title"]
@@ -43,6 +63,31 @@ def save_ingest(db: Session, data: dict, source_url: str):
 
     db.commit()  # all together, or nothing (transaction)
     return playlist, videos
+
+
+def user_video_ids(user_id: int):
+    """Subquery: ids of the videos this user has added. Every per-user query filters with this."""
+    return select(UserVideo.video_id).where(UserVideo.user_id == user_id)
+
+
+def remove_video_for_user(db: Session, user_id: int, video_id: int) -> bool:
+    """The user's "delete": the video disappears for THEM only (and from their playlists).
+    The video, transcript and chunks stay, since other users may have it too.
+    Returns False if this user never had that video."""
+    result = db.execute(
+        delete(UserVideo).where(UserVideo.user_id == user_id, UserVideo.video_id == video_id)
+    )
+    if result.rowcount == 0:
+        db.rollback()
+        return False
+    db.execute(
+        delete(PlaylistVideo).where(
+            PlaylistVideo.video_id == video_id,
+            PlaylistVideo.playlist_id.in_(select(Playlist.id).where(Playlist.user_id == user_id)),
+        )
+    )
+    db.commit()
+    return True
 
 
 def claim_video(db: Session, video_id: int) -> bool:

@@ -3,7 +3,9 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Video, VideoTranscript
+from app.api.deps import get_current_user
+from app.db.crud import remove_video_for_user, user_video_ids
+from app.db.models import User, Video, VideoTranscript
 from app.db.session import get_db
 
 router = APIRouter(tags=["videos"])
@@ -49,27 +51,50 @@ class TranscriptOut(BaseModel):
     segments: list[SegmentOut]
 
 
-# For the library: all videos in the DB, newest first.
-# TODO(auth): for now all videos are shown. Once auth is added, only the user's own videos.
+# For the library: the videos THIS user has added, newest first.
 @router.get("/videos", response_model=list[VideoListItem])
-def list_videos(db: Session = Depends(get_db)):
-    return db.scalars(select(Video).order_by(Video.id.desc())).all()
+def list_videos(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return db.scalars(
+        select(Video).where(Video.id.in_(user_video_ids(user.id))).order_by(Video.id.desc())
+    ).all()
 
 
 # The frontend asks for the status of all videos in a playlist in a single request:
 #   GET /videos/status?ids=1&ids=2&ids=3
 # (to avoid making a separate request per video)
 @router.get("/videos/status", response_model=list[VideoStatus])
-def videos_status(ids: list[int] = Query(...), db: Session = Depends(get_db)):
+def videos_status(
+    ids: list[int] = Query(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
     if len(ids) > MAX_IDS:
-        raise HTTPException(status_code=400, detail=f"Ek baar me max {MAX_IDS} ids")
-    return db.scalars(select(Video).where(Video.id.in_(ids))).all()
+        raise HTTPException(status_code=400, detail=f"At most {MAX_IDS} ids per request")
+    # Ids that are not this user's are silently left out
+    return db.scalars(
+        select(Video).where(Video.id.in_(ids), Video.id.in_(user_video_ids(user.id)))
+    ).all()
 
 
 # For viewing a transcript (mainly useful for checking things right now)
 @router.get("/videos/{video_id}/transcript", response_model=TranscriptOut)
-def video_transcript(video_id: int, db: Session = Depends(get_db)):
-    row = db.get(VideoTranscript, video_id)
+def video_transcript(
+    video_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    mine = db.scalar(
+        select(Video.id).where(Video.id == video_id, Video.id.in_(user_video_ids(user.id)))
+    )
+    row = db.get(VideoTranscript, video_id) if mine else None
     if row is None:
-        raise HTTPException(status_code=404, detail="Is video ka transcript abhi nahi hai")
+        raise HTTPException(status_code=404, detail="This video has no transcript yet")
     return row
+
+
+# The user's "delete": the video just stops being visible to THIS user (it is not really deleted,
+# other users keep it). If they add the same link again later, it is instantly there (no reprocessing).
+@router.delete("/videos/{video_id}", status_code=204)
+def delete_video(
+    video_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    if not remove_video_for_user(db, user.id, video_id):
+        raise HTTPException(status_code=404, detail="This video is not in your library")

@@ -21,6 +21,35 @@ class Base(DeclarativeBase):
     pass
 
 
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Stored lower-cased, so "A@x.com" and "a@x.com" are the same account
+    email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class UserVideo(Base):
+    """Which user has added which video. Videos/chunks are shared by everyone (processed once),
+    but a user only sees (and can search) the videos that have a row here for them.
+    "Deleting" a video just removes this row; the video itself stays for other users."""
+    __tablename__ = "user_videos"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    video_id: Mapped[int] = mapped_column(
+        ForeignKey("videos.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class Video(Base):
     __tablename__ = "videos"
 
@@ -45,6 +74,8 @@ class Playlist(Base):
     __tablename__ = "playlists"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    # A playlist belongs to one user (the videos inside are shared, the playlist is not)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     title: Mapped[str | None]
     source_url: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(

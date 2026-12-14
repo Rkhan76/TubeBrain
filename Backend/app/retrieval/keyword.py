@@ -9,6 +9,7 @@ import string
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.db.crud import user_video_ids
 from app.db.models import Chunk, Video
 
 # Punctuation to strip from around a word (including the Hindi full stop "।")
@@ -33,6 +34,7 @@ def _or_query(text: str) -> str:
 def keyword_search(
     db: Session,
     query: str,
+    user_id: int,
     top_k: int = 30,
     video_ids: list[int] | None = None,
 ) -> list[int]:
@@ -45,7 +47,11 @@ def keyword_search(
     stmt = (
         select(Chunk.id)
         .join(Video, Video.id == Chunk.video_id)
-        .where(Video.status == "ready", Chunk.tsv.op("@@")(tsquery))
+        .where(
+            Video.status == "ready",
+            Chunk.video_id.in_(user_video_ids(user_id)),   # only the videos THIS user has added
+            Chunk.tsv.op("@@")(tsquery),
+        )
         .order_by(func.ts_rank_cd(Chunk.tsv, tsquery).desc())
         .limit(top_k)
     )

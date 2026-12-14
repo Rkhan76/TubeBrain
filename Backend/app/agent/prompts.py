@@ -18,8 +18,7 @@ Rules:
 6. The transcripts are auto-generated and may contain wrong words. Infer the intended meaning.
 7. Be concise and direct."""
 
-# This is returned without calling the LLM, so the language is unknown: it is written in both.
+# Returned without calling the LLM.
 NO_CONTEXT_ANSWER = (
-    "No relevant information was found in the selected videos. Try rephrasing, or select other videos.\n"
-    "Chune hue videos me is sawaal se judi koi jaankari nahi mili."
+    "No relevant information was found in the selected videos. Try rephrasing, or select other videos."
 )

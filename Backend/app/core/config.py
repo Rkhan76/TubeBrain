@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     # For gpt-oss: "low" | "medium" | "high". None = the model default
     llm_reasoning_effort: str | None = None
 
+    # --- Auth ---
+    # Secret used to sign login tokens (JWT). Required: put a long random string in .env.
+    # Whoever knows it can forge a login for anyone, so never commit it.
+    jwt_secret: str
+    jwt_expire_minutes: int = 60 * 24 * 7   # a login lasts 7 days
+
     # How many chunks to send to the LLM per question (Groq free limit: 8K tokens/min)
     rag_top_k: int = 5
 

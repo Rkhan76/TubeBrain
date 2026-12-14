@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.api import chat, ingest, playlists, search, videos
+from app.api import auth, chat, ingest, playlists, search, videos
 from app.db import crud
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
@@ -50,6 +50,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="TubeBrain", lifespan=lifespan)
+app.include_router(auth.router)
 app.include_router(ingest.router)
 app.include_router(videos.router)
 app.include_router(playlists.router)

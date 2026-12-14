@@ -15,7 +15,7 @@ def get_llm() -> LLM:
         from app.providers.llm.openai_compatible import OpenAICompatibleLLM
 
         if not settings.llm_api_key:
-            raise LLMError("LLM_API_KEY .env me set nahi hai (Backend/.env)")
+            raise LLMError("LLM_API_KEY is not set in Backend/.env")
         return OpenAICompatibleLLM(
             settings.llm_model,
             settings.llm_base_url,

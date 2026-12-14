@@ -71,8 +71,10 @@ def _citations(answer: str, hits: list[SearchHit]) -> list[dict]:
     ]
 
 
-def answer_question(db: Session, question: str, video_ids: list[int] | None = None) -> dict:
-    hits = hybrid_search(db, question, top_k=settings.rag_top_k, video_ids=video_ids)
+def answer_question(
+    db: Session, user_id: int, question: str, video_ids: list[int] | None = None
+) -> dict:
+    hits = hybrid_search(db, question, user_id, top_k=settings.rag_top_k, video_ids=video_ids)
     if not hits:
         # If nothing was found at all, there is no point calling the LLM (it also saves tokens)
         return {"answer": NO_CONTEXT_ANSWER, "citations": []}
@@ -81,7 +83,9 @@ def answer_question(db: Session, question: str, video_ids: list[int] | None = No
     return {"answer": answer, "citations": _citations(answer, hits)}
 
 
-def stream_answer(question: str, video_ids: list[int] | None = None) -> Iterator[dict]:
+def stream_answer(
+    user_id: int, question: str, video_ids: list[int] | None = None
+) -> Iterator[dict]:
     """Yields events:
          {"type": "status", "stage": "searching"}                  search started
          {"type": "status", "stage": "generating", "chunks": 5}    chunks found, model is thinking
@@ -96,7 +100,9 @@ def stream_answer(question: str, video_ids: list[int] | None = None) -> Iterator
     yield {"type": "status", "stage": "searching"}
 
     with SessionLocal() as db:
-        hits = hybrid_search(db, question, top_k=settings.rag_top_k, video_ids=video_ids)
+        hits = hybrid_search(
+            db, question, user_id, top_k=settings.rag_top_k, video_ids=video_ids
+        )
 
     if not hits:
         yield {"type": "delta", "text": NO_CONTEXT_ANSWER}

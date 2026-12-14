@@ -49,11 +49,11 @@ def process_video(video_id: int) -> None:
             except NoCaptionsAvailable:
                 crud.set_status(
                     db, video_id, "failed",
-                    "Is video me captions nahi hain (file upload fallback abhi baaki hai)",
+                    "This video has no captions available (file upload fallback is not built yet)",
                 )
                 return
             except FetchFailed as e:
-                crud.set_status(db, video_id, "failed", f"YouTube se transcript fetch fail: {e}")
+                crud.set_status(db, video_id, "failed", f"Could not fetch the transcript from YouTube: {e}")
                 return
 
             segments = [asdict(s) for s in transcript.segments]
@@ -69,7 +69,7 @@ def process_video(video_id: int) -> None:
         crud.set_status(db, video_id, "chunking")
         chunks = chunk_segments(segments)
         if not chunks:
-            crud.set_status(db, video_id, "failed", "Transcript se koi chunk nahi bana")
+            crud.set_status(db, video_id, "failed", "No chunks could be made from the transcript")
             return
         crud.set_progress(db, video_id, chunk_count=len(chunks))
 
@@ -84,7 +84,7 @@ def process_video(video_id: int) -> None:
                 vectors.extend(embedder.embed_documents([c.text for c in batch]))
                 crud.set_progress(db, video_id, embedded_count=len(vectors))
         except EmbeddingError as e:
-            crud.set_status(db, video_id, "failed", f"Embedding fail: {e}")
+            crud.set_status(db, video_id, "failed", f"Embedding failed: {e}")
             return
 
         # --- 4. Store + ready ---
