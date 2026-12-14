@@ -11,7 +11,7 @@ export default function Toast({ toast, onClose }: { toast: ToastData; onClose: (
 
   const ok = toast.kind === "success";
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-20 z-50 flex justify-end px-4 sm:px-6">
+    <div className="pointer-events-none fixed inset-x-0 top-20 z-50 flex justify-center px-4 sm:px-6">
       <div
         role="status"
         className="toast-in pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xl shadow-slate-900/10"

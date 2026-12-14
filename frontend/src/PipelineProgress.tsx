@@ -1,5 +1,5 @@
-// Live progress of one video: overall bar + checklist of 3 steps (transcript, chunking, embedding),
-// with counts for each step. Built from the backend status + counts.
+// Live progress of one video: a percentage + bar, and which of the 3 steps (transcript, chunking,
+// embedding) it is on. Built from the backend status + counts, but the raw counts are not shown.
 
 export type Progress = {
   status: string; // queued | transcribing | chunking | embedding | ready | failed
@@ -19,8 +19,8 @@ function reachedStage(p: Progress): number {
   return 3;
 }
 
-// Overall bar: grows smoothly with chunks during embedding
-function overallPercent(p: Progress): number {
+// Overall progress, 0-100: grows smoothly with chunks during embedding
+export function overallPercent(p: Progress): number {
   switch (p.status) {
     case "queued":
       return 0;
@@ -52,7 +52,15 @@ function Icon({ state }: { state: StepState }) {
   return <span className="text-slate-300">○</span>;
 }
 
-function Step({ state, label, detail }: { state: StepState; label: string; detail?: string }) {
+const STEP_LABELS = ["Transcript", "Chunking", "Indexing"];
+const CURRENT_LABEL: Record<string, string> = {
+  queued: "Waiting in the queue…",
+  transcribing: "Fetching the transcript…",
+  chunking: "Splitting it into passages…",
+  embedding: "Indexing it for search…",
+};
+
+function Step({ state, label }: { state: StepState; label: string }) {
   const color =
     state === "done"
       ? "text-slate-700"
@@ -62,86 +70,68 @@ function Step({ state, label, detail }: { state: StepState; label: string; detai
           ? "font-medium text-rose-700"
           : "text-slate-500";
   return (
-    <li className={`flex items-center gap-2 text-xs ${color}`}>
+    <li className={`flex items-center gap-1.5 text-xs ${color}`}>
       <span className="flex h-4 w-4 items-center justify-center">
         <Icon state={state} />
       </span>
-      <span>{label}</span>
-      {detail && <span className="text-slate-500">· {detail}</span>}
+      {label}
     </li>
   );
 }
 
 export default function PipelineProgress(p: Progress) {
   const failed = p.status === "failed";
+  const ready = p.status === "ready";
   const stage = reachedStage(p);
   const stateOf = (step: number): StepState =>
-    p.status === "ready" ? "done" : step < stage ? "done" : step === stage ? (failed ? "failed" : "active") : "pending";
+    ready ? "done" : step < stage ? "done" : step === stage ? (failed ? "failed" : "active") : "pending";
 
-  const percent = overallPercent(p);
+  const percent = Math.round(overallPercent(p));
   const barColor = failed
     ? "bg-rose-500"
-    : p.status === "ready"
+    : ready
       ? "bg-emerald-500"
       : "bg-gradient-to-r from-indigo-500 to-fuchsia-500";
 
-  const chunks = p.chunk_count ?? 0;
-  const embedded = p.embedded_count ?? 0;
-
-  const transcriptState = stateOf(1);
-  const chunkingState = stateOf(2);
-  const embeddingState = stateOf(3);
-
   return (
     <div className="mt-3">
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+      <div className="flex items-baseline justify-between gap-3">
+        <p
+          className={`text-sm font-medium ${failed ? "text-rose-700" : ready ? "text-emerald-700" : "text-slate-700"}`}
+        >
+          {failed ? "Processing failed" : ready ? "Ready" : CURRENT_LABEL[p.status] ?? "Processing…"}
+        </p>
+        {!failed && (
+          <p
+            className={`text-sm font-semibold tabular-nums ${ready ? "text-emerald-700" : "text-indigo-700"}`}
+          >
+            {percent}%
+          </p>
+        )}
+      </div>
+
+      <div
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200"
+      >
         <div
           className={`h-full rounded-full transition-all duration-500 ${barColor}`}
           style={{ width: `${percent}%` }}
         />
       </div>
 
-      {p.status === "queued" ? (
-        <p className="mt-2 text-xs text-slate-500">Waiting in the queue, starting soon…</p>
-      ) : (
-        <ul className="mt-2 space-y-1">
-          <Step
-            state={transcriptState}
-            label="Transcript"
-            detail={
-              p.segment_count != null
-                ? `${p.segment_count} segments`
-                : transcriptState === "active"
-                  ? "fetching captions from YouTube…"
-                  : undefined
-            }
-          />
-          <Step
-            state={chunkingState}
-            label="Chunking"
-            detail={
-              p.chunk_count != null
-                ? `${p.chunk_count} chunks`
-                : chunkingState === "active"
-                  ? "splitting into passages…"
-                  : undefined
-            }
-          />
-          <Step
-            state={embeddingState}
-            label="Embedding"
-            detail={
-              chunks > 0 && embeddingState !== "pending"
-                ? `${p.status === "ready" ? chunks : embedded} / ${chunks} chunks`
-                : undefined
-            }
-          />
+      {p.status !== "queued" && (
+        <ul className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1">
+          {STEP_LABELS.map((label, i) => (
+            <Step key={label} state={stateOf(i + 1)} label={label} />
+          ))}
         </ul>
       )}
 
-      {p.status === "ready" && (
-        <p className="mt-2 text-xs font-medium text-emerald-700">Ready. You can ask questions now.</p>
-      )}
+      {ready && <p className="mt-2 text-xs font-medium text-emerald-700">You can ask questions now.</p>}
       {failed && p.error_message && <p className="mt-2 text-xs text-rose-600">{p.error_message}</p>}
     </div>
   );

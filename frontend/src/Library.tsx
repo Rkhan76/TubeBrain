@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { deleteVideo, fetchPlaylists, fetchVideos, type LibraryVideo, type Playlist } from "./api";
 import { formatDuration } from "./format";
 import { ExternalIcon, TrashIcon } from "./icons";
+import { overallPercent } from "./PipelineProgress";
 
 const isTerminal = (status: string) => status === "ready" || status === "failed";
 
@@ -217,8 +218,8 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
 
 function statusLabel(v: LibraryVideo): string {
   if (v.status === "failed") return "Failed";
-  if (v.status === "embedding" && v.chunk_count) return `Embedding ${v.embedded_count ?? 0}/${v.chunk_count}`;
-  return v.status.charAt(0).toUpperCase() + v.status.slice(1);
+  if (v.status === "queued") return "Queued";
+  return `Processing ${Math.round(overallPercent({ ...v, error_message: null }))}%`;
 }
 
 function VideoItem({
