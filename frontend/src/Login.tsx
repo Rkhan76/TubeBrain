@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useAuth } from "./auth";
 import { EyeIcon, EyeOffIcon } from "./icons";
 import Logo from "./Logo";
+import { ThemeToggle } from "./theme";
 
 const FEATURES = [
   ["Paste any link", "A YouTube video or a whole playlist, one URL."],
@@ -40,7 +41,7 @@ export default function Login() {
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
       {/* Brand panel */}
-      <aside className="relative hidden overflow-hidden bg-slate-950 p-12 text-white lg:flex lg:flex-col lg:justify-between">
+      <aside className="relative hidden overflow-hidden bg-[#020617] p-12 text-white lg:flex lg:flex-col lg:justify-between">
         <div className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-rose-500/30 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-32 -right-16 h-[28rem] w-[28rem] rounded-full bg-indigo-500/40 blur-3xl" />
         <div className="relative flex items-center gap-3">
@@ -73,7 +74,8 @@ export default function Login() {
       </aside>
 
       {/* Form */}
-      <main className="page-glow flex items-center justify-center px-6 py-12">
+      <main className="page-glow relative flex items-center justify-center px-6 py-12">
+        <ThemeToggle className="absolute right-4 top-4" />
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
             <Logo />

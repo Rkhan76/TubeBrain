@@ -27,7 +27,10 @@ class VideoInfo(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    youtube_video_id: str
+    youtube_video_id: str | None
+    source: str
+    media_url: str | None
+    thumbnail_url: str | None
     title: str | None
     duration_sec: int | None
     channel: str | None

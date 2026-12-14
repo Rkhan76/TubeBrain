@@ -14,7 +14,7 @@ router = APIRouter(tags=["search"])
 class HitOut(BaseModel):
     chunk_id: int
     video_id: int
-    youtube_video_id: str
+    youtube_video_id: str | None
     video_title: str | None
     text: str
     start_sec: float

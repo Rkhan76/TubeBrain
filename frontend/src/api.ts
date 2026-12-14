@@ -1,7 +1,10 @@
 // Shape of the backend response (matches the Pydantic models in backend/app/api/ingest.py)
 export type VideoInfo = {
   id: number;
-  youtube_video_id: string;
+  youtube_video_id: string | null; // empty for videos the user uploaded
+  source: "youtube" | "upload";
+  media_url: string | null; // the uploaded file (to play it)
+  thumbnail_url: string | null;
   title: string | null;
   duration_sec: number | null;
   channel: string | null;
@@ -109,7 +112,7 @@ export async function ingest(url: string): Promise<IngestResponse> {
 export type SearchHit = {
   chunk_id: number;
   video_id: number;
-  youtube_video_id: string;
+  youtube_video_id: string | null;
   video_title: string | null;
   text: string;
   start_sec: number;
@@ -129,7 +132,10 @@ export async function search(args: { q: string; videoIds: number[] }): Promise<S
 // Matches VideoListItem in backend/app/api/videos.py
 export type LibraryVideo = {
   id: number;
-  youtube_video_id: string;
+  youtube_video_id: string | null;
+  source: "youtube" | "upload";
+  media_url: string | null;
+  thumbnail_url: string | null;
   title: string | null;
   channel: string | null;
   duration_sec: number | null;
@@ -162,11 +168,14 @@ export async function fetchPlaylists(): Promise<Playlist[]> {
 export type Citation = {
   n: number; // appears in the answer as [n]
   video_id: number;
-  youtube_video_id: string;
+  youtube_video_id: string | null;
+  source: "youtube" | "upload";
+  media_url: string | null;
+  thumbnail_url: string | null;
   video_title: string | null;
   start_sec: number;
   end_sec: number;
-  url: string; // YouTube link that starts at that exact second
+  url: string; // link that starts at that exact second
   snippet: string;
 };
 
@@ -252,4 +261,69 @@ export async function fetchStatuses(ids: number[]): Promise<VideoStatus[]> {
 export async function deleteVideo(id: number): Promise<void> {
   const res = await authFetch(`/api/videos/${id}`, { method: "DELETE" });
   if (!res.ok) throw new Error(await errorMessage(res));
+}
+
+// ---- Playlists the user builds by hand ----
+async function sendJson(path: string, method: string, body?: unknown): Promise<Response> {
+  const res = await authFetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res;
+}
+
+export async function createPlaylist(title: string, videoIds: number[]): Promise<Playlist> {
+  return (await sendJson("/api/playlists", "POST", { title, video_ids: videoIds })).json();
+}
+
+export async function renamePlaylist(id: number, title: string): Promise<Playlist> {
+  return (await sendJson(`/api/playlists/${id}`, "PATCH", { title })).json();
+}
+
+export async function deletePlaylist(id: number): Promise<void> {
+  await sendJson(`/api/playlists/${id}`, "DELETE");
+}
+
+export async function addToPlaylist(id: number, videoIds: number[]): Promise<Playlist> {
+  return (await sendJson(`/api/playlists/${id}/videos`, "POST", { video_ids: videoIds })).json();
+}
+
+export async function removeFromPlaylist(id: number, videoId: number): Promise<void> {
+  await sendJson(`/api/playlists/${id}/videos/${videoId}`, "DELETE");
+}
+
+// Largest file the backend accepts (MAX_UPLOAD_MB in the backend settings). Checked here too, so the
+// user hears about it before a long upload.
+export const MAX_UPLOAD_MB = 100;
+
+// Uploads one of the user's own video files. XMLHttpRequest (not fetch) because fetch can't report
+// upload progress. onProgress gets 0..100 for the part "browser -> server".
+export function uploadVideo(file: File, onProgress: (percent: number) => void): Promise<IngestResponse> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/videos/upload");
+    const token = getToken();
+    if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100));
+    };
+    xhr.onerror = () => reject(new Error("The upload failed. Check your connection and try again."));
+    xhr.onload = () => {
+      let body: { detail?: unknown } | null = null;
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* not JSON */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(body as unknown as IngestResponse);
+      if (xhr.status === 401 && token) onUnauthorized();
+      const detail = body?.detail;
+      reject(new Error(typeof detail === "string" ? detail : `Upload failed (${xhr.status})`));
+    };
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
 }

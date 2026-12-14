@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.api import auth, chat, ingest, playlists, search, videos
+from app.api import auth, chat, ingest, playlists, search, upload, videos
 from app.db import crud
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
@@ -26,7 +26,17 @@ with engine.begin() as conn:
         "ALTER TABLE videos "
         "ADD COLUMN IF NOT EXISTS segment_count INTEGER, "
         "ADD COLUMN IF NOT EXISTS chunk_count INTEGER, "
-        "ADD COLUMN IF NOT EXISTS embedded_count INTEGER"
+        "ADD COLUMN IF NOT EXISTS embedded_count INTEGER, "
+        "ADD COLUMN IF NOT EXISTS source VARCHAR(16) NOT NULL DEFAULT 'youtube', "
+        "ADD COLUMN IF NOT EXISTS media_url TEXT, "
+        "ADD COLUMN IF NOT EXISTS cloudinary_public_id VARCHAR, "
+        "ADD COLUMN IF NOT EXISTS thumbnail_url TEXT, "
+        "ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)"
+    ))
+    # Uploaded videos have no YouTube id
+    conn.execute(text("ALTER TABLE videos ALTER COLUMN youtube_video_id DROP NOT NULL"))
+    conn.execute(text(
+        "CREATE UNIQUE INDEX IF NOT EXISTS ix_videos_content_hash ON videos (content_hash)"
     ))
 
 
@@ -53,6 +63,7 @@ app = FastAPI(title="TubeBrain", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(ingest.router)
 app.include_router(videos.router)
+app.include_router(upload.router)
 app.include_router(playlists.router)
 app.include_router(search.router)
 app.include_router(chat.router)

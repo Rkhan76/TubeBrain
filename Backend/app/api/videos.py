@@ -4,7 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.db.crud import remove_video_for_user, user_video_ids
+from app.db.crud import purge_upload_if_orphan, remove_video_for_user, user_video_ids
 from app.db.models import User, Video, VideoTranscript
 from app.db.session import get_db
 
@@ -17,7 +17,10 @@ class VideoListItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    youtube_video_id: str
+    youtube_video_id: str | None
+    source: str
+    media_url: str | None
+    thumbnail_url: str | None
     title: str | None
     channel: str | None
     duration_sec: int | None
@@ -98,3 +101,4 @@ def delete_video(
 ):
     if not remove_video_for_user(db, user.id, video_id):
         raise HTTPException(status_code=404, detail="This video is not in your library")
+    purge_upload_if_orphan(db, video_id)

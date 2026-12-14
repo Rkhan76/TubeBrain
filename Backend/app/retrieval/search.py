@@ -23,12 +23,15 @@ CANDIDATES = 30   # this many candidates from each search; after fusion only top
 class SearchHit:
     chunk_id: int
     video_id: int
-    youtube_video_id: str
+    youtube_video_id: str | None   # empty for uploaded videos
+    source: str                    # "youtube" | "upload"
+    media_url: str | None
+    thumbnail_url: str | None
     video_title: str | None
     text: str
     start_sec: float
     end_sec: float
-    url: str   # YouTube link that starts at that same second
+    url: str   # link that starts at that same second (YouTube link, or the uploaded file with #t=)
 
 
 def hybrid_search(
@@ -60,11 +63,18 @@ def hybrid_search(
             chunk_id=chunk.id,
             video_id=video.id,
             youtube_video_id=video.youtube_video_id,
+            source=video.source,
+            media_url=video.media_url,
+            thumbnail_url=video.thumbnail_url,
             video_title=video.title,
             text=chunk.text,
             start_sec=chunk.start_sec,
             end_sec=chunk.end_sec,
             # Citations are built in code, not by the LLM (DESIGN.md 6.5)
-            url=f"https://youtu.be/{video.youtube_video_id}?t={int(chunk.start_sec)}",
+            url=(
+                f"{video.media_url}#t={int(chunk.start_sec)}"
+                if video.source == "upload"
+                else f"https://youtu.be/{video.youtube_video_id}?t={int(chunk.start_sec)}"
+            ),
         ))
     return hits

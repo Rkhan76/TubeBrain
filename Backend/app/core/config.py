@@ -39,6 +39,20 @@ class Settings(BaseSettings):
     jwt_secret: str
     jwt_expire_minutes: int = 60 * 24 * 7   # a login lasts 7 days
 
+    # --- Cloudinary (storage for videos the user uploads) ---
+    # Optional for now. The API secret is a password: keep it in .env only, never commit it.
+    cloudinary_cloud_name: str | None = None
+    cloudinary_api_key: str | None = None
+    cloudinary_api_secret: str | None = None
+
+    # --- Uploaded videos ---
+    max_upload_mb: int = 100                       # Cloudinary's free plan allows about 100 MB per video
+    transcribe_model: str = "whisper-large-v3-turbo"
+    # Speech-to-text goes to the same Groq account as the LLM unless you set these two
+    transcribe_base_url: str | None = None
+    transcribe_api_key: str | None = None
+    transcribe_window_sec: int = 600               # audio is sent to Whisper in slices of this length
+
     # How many chunks to send to the LLM per question (Groq free limit: 8K tokens/min)
     rag_top_k: int = 5
 

@@ -5,6 +5,8 @@ import { fetchVideos, streamChat, type Citation } from "./api";
 import { PlayIcon, SendIcon, SparkleIcon } from "./icons";
 import Logo from "./Logo";
 import Markdown from "./Markdown";
+import { usePlayer } from "./Player";
+import Thumb from "./Thumb";
 
 function formatTime(sec: number): string {
   const h = Math.floor(sec / 3600);
@@ -72,6 +74,7 @@ export default function Chat({
   onActiveChange: (active: boolean) => void;
   onCitedChange: (ids: number[]) => void;
 }) {
+  const { playOnClick } = usePlayer();
   const [message, setMessage] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
   const [copiedId, setCopiedId] = useState<number | null>(null);
@@ -315,21 +318,22 @@ export default function Chat({
                   {t.citations.map((c) => (
                     <li key={c.n} className="rounded-xl border border-slate-200 bg-white p-3">
                       <div className="flex items-start gap-3">
-                        <img
-                          src={`https://i.ytimg.com/vi/${c.youtube_video_id}/mqdefault.jpg`}
-                          alt=""
-                          loading="lazy"
-                          className="h-12 w-20 shrink-0 rounded-lg object-cover"
-                        />
+                        <Thumb youtubeId={c.youtube_video_id} url={c.thumbnail_url} />
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-3">
                             <p className="truncate text-sm font-medium text-slate-900">
-                              [{c.n}] {c.video_title ?? c.youtube_video_id}
+                              [{c.n}] {c.video_title ?? c.youtube_video_id ?? "Video"}
                             </p>
                             <a
                               href={c.url}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={playOnClick({
+                                youtubeId: c.youtube_video_id ?? undefined,
+                                mediaUrl: c.source === "upload" ? (c.media_url ?? undefined) : undefined,
+                                start: c.start_sec,
+                                title: c.video_title,
+                              })}
                               className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
                             >
                               <PlayIcon /> {formatTime(c.start_sec)}
@@ -379,7 +383,7 @@ export default function Chat({
             <button
               type="button"
               onClick={() => abortRef.current?.abort()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-900"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#334155] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#1e293b]"
             >
               <span className="h-2.5 w-2.5 rounded-sm bg-white" /> Stop
             </button>

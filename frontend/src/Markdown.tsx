@@ -1,6 +1,7 @@
 import ReactMarkdown from "react-markdown";
 
 import type { Citation } from "./api";
+import { usePlayer } from "./Player";
 
 // "[1]" or "[1, 3]" in the answer -> markdown links "#cite-1" that we draw as small chips below
 function withCitationLinks(text: string): string {
@@ -15,6 +16,7 @@ function withCitationLinks(text: string): string {
 // Renders the model's answer (markdown: bold, lists, headings) nicely.
 // [n] markers become chips. Once the sources have arrived, a chip links to that video at that second.
 export default function Markdown({ text, citations }: { text: string; citations: Citation[] }) {
+  const { playOnClick } = usePlayer();
   return (
     <ReactMarkdown
       components={{
@@ -50,6 +52,12 @@ export default function Markdown({ text, citations }: { text: string; citations:
               href={c.url}
               target="_blank"
               rel="noreferrer"
+              onClick={playOnClick({
+                youtubeId: c.youtube_video_id ?? undefined,
+                mediaUrl: c.source === "upload" ? (c.media_url ?? undefined) : undefined,
+                start: c.start_sec,
+                title: c.video_title,
+              })}
               title={`${c.video_title ?? "Video"} @ ${Math.floor(c.start_sec / 60)}:${String(Math.floor(c.start_sec % 60)).padStart(2, "0")}`}
               className={`${chip} bg-indigo-100 text-indigo-700 no-underline transition hover:bg-indigo-200`}
             >

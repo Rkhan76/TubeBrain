@@ -26,7 +26,10 @@ class ChatRequest(BaseModel):
 class CitationOut(BaseModel):
     n: int
     video_id: int
-    youtube_video_id: str
+    youtube_video_id: str | None
+    source: str = "youtube"
+    media_url: str | None = None
+    thumbnail_url: str | None = None
     video_title: str | None
     start_sec: float
     end_sec: float

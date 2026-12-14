@@ -60,3 +60,99 @@ a:focus-visible {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---------------------------------------------------------------
+   Dark mode. The <html> element gets class "dark" (see theme.tsx).
+   Instead of adding dark: variants to every element, the colours are swapped here:
+   - the slate scale is flipped through its CSS variables (so text, borders and fills follow)
+   - white surfaces and the soft indigo/rose/emerald/amber tints get their own dark versions
+   --------------------------------------------------------------- */
+.dark {
+  color-scheme: dark;
+  --color-slate-50: #0b1220;
+  --color-slate-100: #162033;
+  --color-slate-200: #263349;
+  --color-slate-300: #3a4a63;
+  --color-slate-400: #7c8ba1;
+  --color-slate-500: #94a3b8;
+  --color-slate-600: #a9b6c8;
+  --color-slate-700: #c3cddb;
+  --color-slate-800: #dbe2ec;
+  --color-slate-900: #f1f5f9;
+}
+.dark .bg-white,
+.dark .focus\:bg-white:focus {
+  background-color: #111a2b;
+}
+.dark header.bg-white\/80 {
+  background-color: rgb(11 18 32 / 0.8);
+}
+
+/* soft tints: backgrounds */
+.dark .bg-indigo-50,
+.dark .bg-indigo-50\/60 {
+  background-color: rgb(99 102 241 / 0.14);
+}
+.dark .bg-indigo-100,
+.dark .hover\:bg-indigo-50:hover {
+  background-color: rgb(99 102 241 / 0.22);
+}
+.dark .bg-indigo-200,
+.dark .hover\:bg-indigo-100:hover,
+.dark .hover\:bg-indigo-200:hover {
+  background-color: rgb(99 102 241 / 0.32);
+}
+.dark .bg-rose-50 {
+  background-color: rgb(244 63 94 / 0.12);
+}
+.dark .bg-rose-100 {
+  background-color: rgb(244 63 94 / 0.2);
+}
+.dark .bg-emerald-100 {
+  background-color: rgb(16 185 129 / 0.2);
+}
+.dark .bg-amber-100 {
+  background-color: rgb(245 158 11 / 0.2);
+}
+.dark .from-rose-50 {
+  --tw-gradient-from: rgb(244 63 94 / 0.14);
+}
+.dark .to-indigo-50 {
+  --tw-gradient-to: rgb(99 102 241 / 0.14);
+}
+
+/* soft tints: borders */
+.dark .border-indigo-200 {
+  border-color: rgb(99 102 241 / 0.4);
+}
+.dark .border-rose-200 {
+  border-color: rgb(244 63 94 / 0.4);
+}
+
+/* coloured text needs to be lighter on a dark background */
+.dark .text-indigo-600,
+.dark .hover\:text-indigo-600:hover,
+.dark .marker\:text-indigo-500 *::marker,
+.dark .text-indigo-500 {
+  color: #818cf8;
+}
+.dark .text-indigo-700,
+.dark .hover\:text-indigo-700:hover {
+  color: #a5b4fc;
+}
+.dark .text-rose-600,
+.dark .hover\:text-rose-600:hover {
+  color: #fb7185;
+}
+.dark .text-rose-700 {
+  color: #fda4af;
+}
+.dark .text-emerald-600 {
+  color: #34d399;
+}
+.dark .text-emerald-700 {
+  color: #6ee7b7;
+}
+.dark .text-amber-700 {
+  color: #fcd34d;
+}

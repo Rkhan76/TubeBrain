@@ -16,6 +16,7 @@ from app.db import crud
 from app.db.models import Video, VideoTranscript
 from app.db.session import SessionLocal
 from app.ingestion.chunker import chunk_segments
+from app.ingestion.transcribe import TranscriptionFailed, transcribe_upload
 from app.ingestion.transcript import NoCaptionsAvailable, get_transcript
 from app.ingestion.youtube import FetchFailed
 from app.providers.embedding import EmbeddingError, get_embedder
@@ -45,7 +46,14 @@ def process_video(video_id: int) -> None:
             segments = saved.segments
         else:
             try:
-                transcript = get_transcript(video.youtube_video_id)
+                if video.source == "upload":
+                    # The user's own file: speech-to-text (Whisper) instead of YouTube captions
+                    transcript = transcribe_upload(video.cloudinary_public_id, video.duration_sec)
+                else:
+                    transcript = get_transcript(video.youtube_video_id)
+            except TranscriptionFailed as e:
+                crud.set_status(db, video_id, "failed", f"Could not transcribe the video: {e}")
+                return
             except NoCaptionsAvailable:
                 crud.set_status(
                     db, video_id, "failed",

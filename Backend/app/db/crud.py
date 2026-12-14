@@ -1,3 +1,5 @@
+import logging
+
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -88,6 +90,27 @@ def remove_video_for_user(db: Session, user_id: int, video_id: int) -> bool:
     )
     db.commit()
     return True
+
+
+def purge_upload_if_orphan(db: Session, video_id: int) -> None:
+    """An UPLOADED video is private to its uploader, so when nobody has it any more it really is deleted
+    (file on Cloudinary, transcript, chunks). YouTube videos are never purged: they are shared."""
+    video = db.get(Video, video_id)
+    if video is None or video.source != "upload":
+        return
+    if db.scalar(select(UserVideo.user_id).where(UserVideo.video_id == video_id).limit(1)) is not None:
+        return   # someone still has it (the same file uploaded by another user)
+    public_id = video.cloudinary_public_id
+    db.execute(delete(PlaylistVideo).where(PlaylistVideo.video_id == video_id))
+    db.execute(delete(VideoTranscript).where(VideoTranscript.video_id == video_id))
+    db.execute(delete(Video).where(Video.id == video_id))   # chunks go with it (ON DELETE CASCADE)
+    db.commit()
+    if public_id:
+        try:
+            from app.ingestion import media
+            media.delete_video(public_id)
+        except Exception:   # the DB is already clean; a leftover file is not worth failing the request
+            logging.getLogger(__name__).exception("Could not delete %s from Cloudinary", public_id)
 
 
 def claim_video(db: Session, video_id: int) -> bool:

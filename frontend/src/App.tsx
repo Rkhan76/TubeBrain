@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { fetchStatuses, fetchVideos, ingest, type VideoInfo, type VideoStatus } from "./api";
+import {
+  fetchStatuses,
+  fetchVideos,
+  ingest,
+  MAX_UPLOAD_MB,
+  uploadVideo,
+  type VideoInfo,
+  type VideoStatus,
+} from "./api";
 import AddLink from "./AddLink";
 import { useAuth } from "./auth";
 import Chat from "./Chat";
@@ -11,12 +19,14 @@ import Library from "./Library";
 import Login from "./Login";
 import Logo from "./Logo";
 import PipelineProgress from "./PipelineProgress";
+import { ThemeToggle } from "./theme";
+import { PlayerProvider } from "./Player";
 import Toast, { type ToastData } from "./Toast";
 
 const isTerminal = (status: string) => status === "ready" || status === "failed";
 
 const STEPS = [
-  ["1", "Paste a link", "A video or a playlist"],
+  ["1", "Add a video", "Paste a link or upload a file"],
   ["2", "We index it", "Transcript, chunks, embeddings"],
   ["3", "Ask anything", "Answers with timestamps"],
 ];
@@ -45,7 +55,13 @@ function VideoRow({ video, live }: { video: VideoInfo; live?: VideoStatus }) {
 // Login screen until the user is logged in, then the app
 export default function App() {
   const { user } = useAuth();
-  return user ? <Dashboard /> : <Login />;
+  return user ? (
+    <PlayerProvider>
+      <Dashboard />
+    </PlayerProvider>
+  ) : (
+    <Login />
+  );
 }
 
 function Dashboard() {
@@ -57,8 +73,15 @@ function Dashboard() {
   const [chatActive, setChatActive] = useState(false);
   const [citedIds, setCitedIds] = useState<number[]>([]);
   const queryClient = useQueryClient();
+  // 0..100 while a file is being sent to the server, null otherwise
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const mutation = useMutation({
-    mutationFn: ingest,
+    // Either a link (string) or a video file the user picked
+    mutationFn: (input: string | File) =>
+      typeof input === "string"
+        ? ingest(input)
+        : uploadVideo(input, setUploadPercent).finally(() => setUploadPercent(null)),
     // Refresh the library list when a new video/playlist is added
     onSuccess: () => {
       setUrl("");
@@ -126,10 +149,21 @@ function Dashboard() {
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!url.trim()) return;
+    setLocalError(null);
     mutation.mutate(url.trim());
   }
 
-  const addError = mutation.isError ? mutation.error.message : null;
+  function handleUpload(file: File) {
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      setLocalError(`This file is larger than ${MAX_UPLOAD_MB} MB. Please choose a smaller video.`);
+      return;
+    }
+    setLocalError(null);
+    setUploadPercent(0);
+    mutation.mutate(file);
+  }
+
+  const addError = localError ?? (mutation.isError ? mutation.error.message : null);
   const addLink = (variant: "hero" | "card") => (
     <AddLink
       url={url}
@@ -138,6 +172,8 @@ function Dashboard() {
       pending={mutation.isPending}
       error={addError}
       variant={variant}
+      onUpload={handleUpload}
+      uploadPercent={uploadPercent}
     />
   );
 
@@ -159,6 +195,7 @@ function Dashboard() {
               </span>
               <span className="hidden max-w-[16rem] truncate sm:block">{user?.email}</span>
             </span>
+            <ThemeToggle />
             <button
               onClick={logout}
               className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"

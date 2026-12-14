@@ -1,4 +1,7 @@
-import { LinkIcon } from "./icons";
+import { useRef } from "react";
+
+import { MAX_UPLOAD_MB } from "./api";
+import { LinkIcon, UploadIcon } from "./icons";
 
 type Props = {
   url: string;
@@ -8,11 +11,24 @@ type Props = {
   error: string | null;
   // "hero": the big centred box on the welcome screen. "card": the compact one inside the library card.
   variant: "hero" | "card";
+  onUpload: (file: File) => void; // the user picked a video file from their computer
+  uploadPercent: number | null; // 0..100 while a file is being sent, null when not uploading
 };
 
 // The "paste a YouTube link" box
-export default function AddLink({ url, onChange, onSubmit, pending, error, variant }: Props) {
+export default function AddLink({
+  url,
+  onChange,
+  onSubmit,
+  pending,
+  error,
+  variant,
+  onUpload,
+  uploadPercent,
+}: Props) {
   const hero = variant === "hero";
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const uploading = uploadPercent !== null;
   return (
     <div className={hero ? "mx-auto w-full max-w-2xl" : ""}>
       <form
@@ -47,6 +63,44 @@ export default function AddLink({ url, onChange, onSubmit, pending, error, varia
           {pending ? "Adding…" : hero ? "Add to library" : "Add"}
         </button>
       </form>
+      <input
+        ref={fileInput}
+        type="file"
+        accept="video/*,.mkv"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = ""; // so picking the same file again still triggers onChange
+          if (file) onUpload(file);
+        }}
+      />
+      {uploading ? (
+        <div className="mt-3 text-left" role="status">
+          <div className="mb-1 flex justify-between text-xs font-medium text-slate-600">
+            <span>{uploadPercent < 100 ? "Uploading your video…" : "Saving your video…"}</span>
+            <span>{uploadPercent < 100 ? `${uploadPercent}%` : ""}</span>
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-slate-200">
+            <div
+              className={`h-full rounded-full bg-indigo-600 transition-all ${uploadPercent >= 100 ? "animate-pulse" : ""}`}
+              style={{ width: `${uploadPercent}%` }}
+            />
+          </div>
+        </div>
+      ) : (
+        <p className={`mt-2.5 text-xs text-slate-500 ${hero ? "text-center" : ""}`}>
+          or{" "}
+          <button
+            type="button"
+            onClick={() => fileInput.current?.click()}
+            disabled={pending}
+            className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline disabled:opacity-50"
+          >
+            <UploadIcon className="h-3.5 w-3.5" /> upload your own video
+          </button>{" "}
+          (up to {MAX_UPLOAD_MB} MB)
+        </p>
+      )}
       {error && (
         <div
           role="alert"

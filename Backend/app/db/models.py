@@ -54,7 +54,15 @@ class Video(Base):
     __tablename__ = "videos"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    youtube_video_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
+    # Empty for uploaded videos (they have no YouTube id)
+    youtube_video_id: Mapped[str | None] = mapped_column(String(32), unique=True, index=True)
+    # "youtube" | "upload". An upload lives on Cloudinary; media_url plays it, content_hash (sha256 of
+    # the file) lets the same file be recognised and processed only once.
+    source: Mapped[str] = mapped_column(String(16), default="youtube", server_default="youtube")
+    media_url: Mapped[str | None] = mapped_column(Text)
+    cloudinary_public_id: Mapped[str | None]
+    thumbnail_url: Mapped[str | None] = mapped_column(Text)
+    content_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
     title: Mapped[str | None]
     channel: Mapped[str | None]
     duration_sec: Mapped[int | None]
