@@ -25,15 +25,78 @@ export type VideoStatus = {
   embedded_count: number | null; // how many chunks have been embedded so far
 };
 
-// Extracts the message from an error body. For 400/502 detail is a string, for 422 it is a list.
+// ---------- Auth ----------
+// The login token lives in localStorage so a page refresh keeps you logged in.
+const TOKEN_KEY = "tubebrain_token";
+const USER_KEY = "tubebrain_user";
+
+export type AuthUser = { id: number; email: string };
+
+export function getToken(): string | null {
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function getStoredUser(): AuthUser | null {
+  const raw = localStorage.getItem(USER_KEY);
+  return raw && getToken() ? (JSON.parse(raw) as AuthUser) : null;
+}
+
+function saveSession(token: string, user: AuthUser) {
+  localStorage.setItem(TOKEN_KEY, token);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+}
+
+export function clearSession() {
+  localStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+}
+
+// Called when the server says 401 (token expired/invalid) so the app can go back to the login screen
+let onUnauthorized: () => void = () => {};
+export function setUnauthorizedHandler(fn: () => void) {
+  onUnauthorized = fn;
+}
+
+// fetch + "Authorization: Bearer <token>" header on every request
+function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const token = getToken();
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  return fetch(input, { ...init, headers }).then((res) => {
+    if (res.status === 401 && token) onUnauthorized();
+    return res;
+  });
+}
+
+// Extracts the message from an error body. For 400/401/502 detail is a string, for 422 it is a list.
 async function errorMessage(res: Response): Promise<string> {
   const body = await res.json().catch(() => null);
-  return typeof body?.detail === "string" ? body.detail : `Request failed (${res.status})`;
+  if (typeof body?.detail === "string") return body.detail;
+  if (Array.isArray(body?.detail) && body.detail[0]?.msg) {
+    return String(body.detail[0].msg).replace(/^Value error, /, "");
+  }
+  return `Request failed (${res.status})`;
 }
+
+async function authenticate(path: "login" | "register", email: string, password: string) {
+  const res = await fetch(`/api/auth/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  const data: { access_token: string; user: AuthUser } = await res.json();
+  saveSession(data.access_token, data.user);
+  return data.user;
+}
+
+export const login = (email: string, password: string) => authenticate("login", email, password);
+export const register = (email: string, password: string) =>
+  authenticate("register", email, password);
 
 // "/api" reaches the backend through the Vite proxy (see vite.config.ts)
 export async function ingest(url: string): Promise<IngestResponse> {
-  const res = await fetch("/api/ingest", {
+  const res = await authFetch("/api/ingest", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ url }),
@@ -58,7 +121,7 @@ export type SearchHit = {
 export async function search(args: { q: string; videoIds: number[] }): Promise<SearchHit[]> {
   const params = new URLSearchParams({ q: args.q });
   args.videoIds.forEach((id) => params.append("video_ids", String(id)));
-  const res = await fetch(`/api/search?${params}`);
+  const res = await authFetch(`/api/search?${params}`);
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }
@@ -84,13 +147,13 @@ export type Playlist = {
 };
 
 export async function fetchVideos(): Promise<LibraryVideo[]> {
-  const res = await fetch("/api/videos");
+  const res = await authFetch("/api/videos");
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }
 
 export async function fetchPlaylists(): Promise<Playlist[]> {
-  const res = await fetch("/api/playlists");
+  const res = await authFetch("/api/playlists");
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
 }
@@ -114,7 +177,7 @@ export type ChatResponse = {
 
 // If videoIds is empty, use all ready videos; otherwise only the selected videos
 export async function chat(args: { message: string; videoIds: number[] }): Promise<ChatResponse> {
-  const res = await fetch("/api/chat", {
+  const res = await authFetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -140,7 +203,7 @@ export async function streamChat(
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  const res = await fetch("/api/chat/stream", {
+  const res = await authFetch("/api/chat/stream", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -151,7 +214,7 @@ export async function streamChat(
   });
   // An error before the stream starts (e.g. 422 validation) is a normal HTTP error
   if (!res.ok) throw new Error(await errorMessage(res));
-  if (!res.body) throw new Error("Browser streaming support nahi karta");
+  if (!res.body) throw new Error("Your browser does not support streaming responses");
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -180,7 +243,13 @@ export async function streamChat(
 // Latest status of several videos in a single request
 export async function fetchStatuses(ids: number[]): Promise<VideoStatus[]> {
   const query = ids.map((id) => `ids=${id}`).join("&");
-  const res = await fetch(`/api/videos/status?${query}`);
+  const res = await authFetch(`/api/videos/status?${query}`);
   if (!res.ok) throw new Error(await errorMessage(res));
   return res.json();
+}
+
+// "Delete" a video from MY library. It only disappears for me; other users keep it.
+export async function deleteVideo(id: number): Promise<void> {
+  const res = await authFetch(`/api/videos/${id}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await errorMessage(res));
 }

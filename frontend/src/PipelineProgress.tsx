@@ -43,31 +43,31 @@ function overallPercent(p: Progress): number {
 type StepState = "done" | "active" | "pending" | "failed";
 
 function Icon({ state }: { state: StepState }) {
-  if (state === "done") return <span className="text-green-600">✓</span>;
-  if (state === "failed") return <span className="text-red-600">✕</span>;
+  if (state === "done") return <span className="text-emerald-600">✓</span>;
+  if (state === "failed") return <span className="text-rose-600">✕</span>;
   if (state === "active")
     return (
-      <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-blue-500 border-t-transparent" />
+      <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
     );
-  return <span className="text-gray-300">○</span>;
+  return <span className="text-slate-300">○</span>;
 }
 
 function Step({ state, label, detail }: { state: StepState; label: string; detail?: string }) {
   const color =
     state === "done"
-      ? "text-gray-700"
+      ? "text-slate-700"
       : state === "active"
-        ? "font-medium text-blue-700"
+        ? "font-medium text-indigo-700"
         : state === "failed"
-          ? "font-medium text-red-700"
-          : "text-gray-400";
+          ? "font-medium text-rose-700"
+          : "text-slate-500";
   return (
     <li className={`flex items-center gap-2 text-xs ${color}`}>
       <span className="flex h-4 w-4 items-center justify-center">
         <Icon state={state} />
       </span>
       <span>{label}</span>
-      {detail && <span className="text-gray-500">· {detail}</span>}
+      {detail && <span className="text-slate-500">· {detail}</span>}
     </li>
   );
 }
@@ -79,7 +79,11 @@ export default function PipelineProgress(p: Progress) {
     p.status === "ready" ? "done" : step < stage ? "done" : step === stage ? (failed ? "failed" : "active") : "pending";
 
   const percent = overallPercent(p);
-  const barColor = failed ? "bg-red-500" : p.status === "ready" ? "bg-green-500" : "bg-blue-500";
+  const barColor = failed
+    ? "bg-rose-500"
+    : p.status === "ready"
+      ? "bg-emerald-500"
+      : "bg-gradient-to-r from-indigo-500 to-fuchsia-500";
 
   const chunks = p.chunk_count ?? 0;
   const embedded = p.embedded_count ?? 0;
@@ -89,8 +93,8 @@ export default function PipelineProgress(p: Progress) {
   const embeddingState = stateOf(3);
 
   return (
-    <div className="mt-2">
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-200">
+    <div className="mt-3">
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
         <div
           className={`h-full rounded-full transition-all duration-500 ${barColor}`}
           style={{ width: `${percent}%` }}
@@ -98,7 +102,7 @@ export default function PipelineProgress(p: Progress) {
       </div>
 
       {p.status === "queued" ? (
-        <p className="mt-1 text-xs text-gray-500">Line me hai, jald shuru hoga...</p>
+        <p className="mt-2 text-xs text-slate-500">Waiting in the queue, starting soon…</p>
       ) : (
         <ul className="mt-2 space-y-1">
           <Step
@@ -108,7 +112,7 @@ export default function PipelineProgress(p: Progress) {
               p.segment_count != null
                 ? `${p.segment_count} segments`
                 : transcriptState === "active"
-                  ? "YouTube se captions la rahe hain..."
+                  ? "fetching captions from YouTube…"
                   : undefined
             }
           />
@@ -119,7 +123,7 @@ export default function PipelineProgress(p: Progress) {
               p.chunk_count != null
                 ? `${p.chunk_count} chunks`
                 : chunkingState === "active"
-                  ? "tukde bana rahe hain..."
+                  ? "splitting into passages…"
                   : undefined
             }
           />
@@ -136,11 +140,9 @@ export default function PipelineProgress(p: Progress) {
       )}
 
       {p.status === "ready" && (
-        <p className="mt-1 text-xs font-medium text-green-700">Taiyaar, ab sawaal puch sakte ho</p>
+        <p className="mt-2 text-xs font-medium text-emerald-700">Ready. You can ask questions now.</p>
       )}
-      {failed && p.error_message && (
-        <p className="mt-1 text-xs text-red-600">{p.error_message}</p>
-      )}
+      {failed && p.error_message && <p className="mt-2 text-xs text-rose-600">{p.error_message}</p>}
     </div>
   );
 }

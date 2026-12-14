@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 
-import { streamChat, type Citation } from "./api";
+import { fetchVideos, streamChat, type Citation } from "./api";
+import { PlayIcon, SendIcon, SparkleIcon } from "./icons";
+import Logo from "./Logo";
+import Markdown from "./Markdown";
 
 function formatTime(sec: number): string {
   const h = Math.floor(sec / 3600);
@@ -10,48 +14,130 @@ function formatTime(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
 }
 
-// idle: nothing | waiting: sent, first word not here yet (model is thinking)
-// streaming: answer arrives as it is being written | done: complete | error: failure
-type Phase = "idle" | "waiting" | "streaming" | "done" | "error";
+const EXAMPLES = [
+  "Summarize the main points",
+  "What are the key takeaways?",
+  "What examples does the speaker give?",
+];
 
-// Question -> live LLM answer (in chunks) + sources (clicking a source opens YouTube at that point).
+// waiting: sent, first word not here yet | streaming: answer is being written
+// done | error | stopped (the user pressed Stop)
+type TurnStatus = "waiting" | "streaming" | "done" | "error" | "stopped";
+
+type Turn = {
+  id: number;
+  question: string;
+  answer: string;
+  citations: Citation[];
+  status: TurnStatus;
+  waitText: string; // progress text before the first word arrives
+  error: string | null;
+};
+
+// "Thinking… 7s": the seconds counter shows the system is not stuck
+function Waiting({ text }: { text: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <div className="flex items-start gap-3">
+      <Logo size={28} />
+      <div className="pt-1 text-sm text-slate-500">
+        <p className="flex items-center gap-2">
+          <span className="inline-block h-3.5 w-3.5 animate-spin rounded-full border-2 border-indigo-400 border-t-transparent" />
+          {text} <span className="tabular-nums text-slate-500">{seconds}s</span>
+        </p>
+        {seconds >= 8 && (
+          <p className="mt-1 text-xs text-slate-500">
+            This is taking a moment. The model is thinking it through, and the system is still working.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// Questions and live answers (a running thread) + sources (clicking one opens YouTube at that moment).
 // videoIds: videos selected in the Library. If empty, all ready videos.
-export default function Chat({ videoIds }: { videoIds: number[] }) {
+// onActiveChange: tells the page when a conversation is going on (the page then gives chat more room).
+// onCitedChange: ids of the videos the latest answer used (the library highlights them).
+export default function Chat({
+  videoIds,
+  onActiveChange,
+  onCitedChange,
+}: {
+  videoIds: number[];
+  onActiveChange: (active: boolean) => void;
+  onCitedChange: (ids: number[]) => void;
+}) {
   const [message, setMessage] = useState("");
-  const [answer, setAnswer] = useState("");
-  const [citations, setCitations] = useState<Citation[]>([]);
-  const [phase, setPhase] = useState<Phase>("idle");
-  const [error, setError] = useState<string | null>(null);
-  // Progress before the first word arrives: from the backend "status" events
-  const [waitText, setWaitText] = useState("Sawaal bhej rahe hain...");
-  const [elapsed, setElapsed] = useState(0);
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const [copiedId, setCopiedId] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const nextId = useRef(1);
+
+  // Same query as the Library, so this shares its cached data (no extra request)
+  const videos = useQuery({ queryKey: ["videos"], queryFn: fetchVideos });
+  const readyCount = (videos.data ?? []).filter((v) => v.status === "ready").length;
+  const canAsk = readyCount > 0;
+
+  const last = turns[turns.length - 1];
+  const busy = last?.status === "waiting" || last?.status === "streaming";
+
+  // Typing or an ongoing conversation = "chat is active"
+  const active = message.length > 0 || turns.length > 0;
+  useEffect(() => onActiveChange(active), [active, onActiveChange]);
+
+  const latestCitations = last?.citations;
+  useEffect(
+    () => onCitedChange([...new Set((latestCitations ?? []).map((c) => c.video_id))]),
+    [latestCitations, onCitedChange],
+  );
 
   // Stop a running stream when the page is closed/changed
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Timer that runs until the first word arrives, so the user can see the system is not stuck
+  // Follow the answer while it is written, but only if the reader is at the bottom.
+  // If they scrolled up to re-read something, don't yank them back down.
+  const stickToBottom = useRef(true);
   useEffect(() => {
-    if (phase !== "waiting") return;
-    setElapsed(0);
-    const timer = setInterval(() => setElapsed((s) => s + 1), 1000);
-    return () => clearInterval(timer);
-  }, [phase]);
+    const el = scrollRef.current;
+    if (el && stickToBottom.current) el.scrollTo({ top: el.scrollHeight });
+  }, [turns]);
 
-  const busy = phase === "waiting" || phase === "streaming";
+  // "/" jumps to the question box (like in most search UIs)
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (e.key === "/" && tag !== "INPUT" && tag !== "TEXTAREA" && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const question = message.trim();
-    if (!question || busy) return;
+  async function ask(question: string) {
+    if (!question || busy || !canAsk) return;
 
+    const id = nextId.current++;
+    stickToBottom.current = true; // a new question: follow it
     const controller = new AbortController();
     abortRef.current = controller;
-    setAnswer("");
-    setCitations([]);
-    setError(null);
-    setWaitText("Sawaal bhej rahe hain...");
-    setPhase("waiting");
+    const patch = (p: Partial<Turn>) =>
+      setTurns((prev) => prev.map((t) => (t.id === id ? { ...t, ...p } : t)));
+
+    setTurns((prev) => [
+      ...prev,
+      { id, question, answer: "", citations: [], status: "waiting", waitText: "Sending your question…", error: null },
+    ]);
+    setMessage("");
+    if (inputRef.current) inputRef.current.style.height = "auto";
 
     let finished = false;
     try {
@@ -59,118 +145,258 @@ export default function Chat({ videoIds }: { videoIds: number[] }) {
         { message: question, videoIds },
         (event) => {
           if (event.type === "status") {
-            setWaitText(
-              event.stage === "searching"
-                ? "Videos me dhoondh raha hai..."
-                : `${event.chunks ?? ""} relevant hisse mile. Ab jawab soch raha hai...`,
-            );
+            patch({
+              waitText:
+                event.stage === "searching"
+                  ? "Searching your videos…"
+                  : `Found ${event.chunks ?? ""} relevant passages. Writing the answer…`,
+            });
           } else if (event.type === "delta") {
-            setPhase("streaming");
-            setAnswer((prev) => prev + event.text);
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === id ? { ...t, status: "streaming", answer: t.answer + event.text } : t,
+              ),
+            );
           } else if (event.type === "done") {
             finished = true;
-            setCitations(event.citations);
-            setPhase("done");
+            patch({ citations: event.citations, status: "done" });
           } else {
             finished = true;
-            setError(event.message);
-            setPhase("error");
+            patch({ error: event.message, status: "error" });
           }
         },
         controller.signal,
       );
       // Connection closed without a "done" event
-      if (!finished) {
-        setError("Jawab beech me ruk gaya");
-        setPhase("error");
-      }
+      if (!finished) patch({ error: "The answer was cut off. Please try again.", status: "error" });
     } catch (err) {
-      if (controller.signal.aborted) return;
-      setError(err instanceof Error ? err.message : "Kuch galat ho gaya");
-      setPhase("error");
+      if (controller.signal.aborted) {
+        patch({ status: "stopped" });
+        return;
+      }
+      patch({ error: err instanceof Error ? err.message : "Something went wrong", status: "error" });
+    } finally {
+      inputRef.current?.focus(); // ready for the follow-up question
     }
   }
 
+  function newChat() {
+    abortRef.current?.abort();
+    setTurns([]);
+    setMessage("");
+  }
+
+  async function copy(turn: Turn) {
+    try {
+      await navigator.clipboard.writeText(turn.answer);
+      setCopiedId(turn.id);
+      setTimeout(() => setCopiedId((c) => (c === turn.id ? null : c)), 1500);
+    } catch {
+      /* clipboard blocked: nothing to do */
+    }
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void ask(message.trim());
+  }
+
   return (
-    <section className="mt-12 border-t border-gray-200 pt-8">
-      <h2 className="text-lg font-semibold text-gray-900">Sawaal poochho</h2>
-      <p className="text-sm text-gray-500">
-        {videoIds.length === 0
-          ? "Sab taiyaar (ready) videos me dhoondhega."
-          : `Sirf chune hue ${videoIds.length} video(s) me dhoondhega.`}
-      </p>
-
-      <form onSubmit={handleSubmit} className="mt-3 flex gap-2">
-        <input
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder="Apna sawaal likho..."
-          maxLength={1000}
-          className="flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 outline-none focus:border-blue-500"
-        />
-        <button
-          type="submit"
-          disabled={busy}
-          className="rounded-lg bg-gray-800 px-4 py-2 font-medium text-white hover:bg-gray-900 disabled:opacity-50"
-        >
-          {phase === "waiting" ? "Soch raha hai..." : phase === "streaming" ? "Likh raha hai..." : "Poochho"}
-        </button>
-      </form>
-
-      {phase === "waiting" && (
-        <div className="mt-4 text-sm text-gray-500">
-          <p className="flex items-center gap-2">
-            <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-gray-400 border-t-transparent" />
-            {waitText} <span className="tabular-nums text-gray-400">{elapsed}s</span>
+    <section className="flex h-full min-h-[32rem] flex-col rounded-2xl border border-slate-200 bg-white shadow-sm">
+      <div className="flex items-center gap-3 border-b border-slate-100 px-5 py-4">
+        <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+          <SparkleIcon className="h-5 w-5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-base font-semibold text-slate-900">Ask your videos</h2>
+          <p className="truncate text-xs text-slate-500">
+            {videoIds.length === 0
+              ? "Searching all ready videos in your library."
+              : `Searching only the ${videoIds.length} selected video(s).`}
           </p>
-          {elapsed >= 8 && (
-            <p className="mt-1 text-xs text-gray-400">
-              Thoda time lag raha hai, model gehrai se soch raha hai. System chal raha hai.
+        </div>
+        {turns.length > 0 && (
+          <button
+            onClick={newChat}
+            className="shrink-0 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          >
+            New chat
+          </button>
+        )}
+      </div>
+
+      <div
+        ref={scrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        }}
+        className="flex-1 space-y-6 overflow-y-auto px-5 py-5"
+      >
+        {turns.length === 0 && (
+          <div className="py-8 text-center">
+            <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-rose-50 to-indigo-50 text-indigo-600">
+              <SparkleIcon className="h-6 w-6" />
+            </span>
+            <p className="mt-3 text-sm font-semibold text-slate-800">What would you like to know?</p>
+            <p className="mt-1 text-xs text-slate-500">
+              {canAsk
+                ? "Answers come only from your videos, with timestamps you can click."
+                : "Add a video above and wait until it is ready, then ask away."}
             </p>
+            {canAsk && (
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {EXAMPLES.map((q) => (
+                  <button
+                    key={q}
+                    onClick={() => void ask(q)}
+                    className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 transition hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {turns.map((t) => (
+          <div key={t.id} className="fade-in space-y-4">
+            <div className="flex justify-end">
+              <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-indigo-600 px-4 py-2.5 text-sm text-white">
+                {t.question}
+              </p>
+            </div>
+
+            {t.status === "waiting" && <Waiting text={t.waitText} />}
+
+            {t.answer && (
+              <div className="flex items-start gap-3">
+                <Logo size={28} />
+                <div className="min-w-0 flex-1 text-[15px] leading-7 text-slate-700">
+                  <Markdown text={t.answer} citations={t.citations} />
+                  {t.status === "streaming" && (
+                    <span className="inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-indigo-400" />
+                  )}
+                  {t.status === "stopped" && (
+                    <p className="mt-1 text-xs italic text-slate-500">Stopped.</p>
+                  )}
+                  {(t.status === "done" || t.status === "stopped") && (
+                    <button
+                      onClick={() => void copy(t)}
+                      className="mt-2 text-xs font-medium text-slate-500 transition hover:text-indigo-600"
+                    >
+                      {copiedId === t.id ? "Copied ✓" : "Copy answer"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {t.status === "stopped" && !t.answer && (
+              <p className="pl-10 text-xs italic text-slate-500">Stopped.</p>
+            )}
+
+            {t.error && (
+              <div
+                role="alert"
+                className="ml-10 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+              >
+                {t.error}
+              </div>
+            )}
+
+            {t.citations.length > 0 && (
+              <div className="pl-10">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  Sources
+                </p>
+                <ul className="grid gap-2 xl:grid-cols-2">
+                  {t.citations.map((c) => (
+                    <li key={c.n} className="rounded-xl border border-slate-200 bg-white p-3">
+                      <div className="flex items-start gap-3">
+                        <img
+                          src={`https://i.ytimg.com/vi/${c.youtube_video_id}/mqdefault.jpg`}
+                          alt=""
+                          loading="lazy"
+                          className="h-12 w-20 shrink-0 rounded-lg object-cover"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-3">
+                            <p className="truncate text-sm font-medium text-slate-900">
+                              [{c.n}] {c.video_title ?? c.youtube_video_id}
+                            </p>
+                            <a
+                              href={c.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                            >
+                              <PlayIcon /> {formatTime(c.start_sec)}
+                            </a>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-xs text-slate-500">{c.snippet}</p>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <form onSubmit={handleSubmit} className="border-t border-slate-100 p-3">
+        <div
+          className={`flex items-end gap-2 rounded-xl border bg-white p-1.5 focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-500/10 ${
+            canAsk ? "border-slate-300" : "border-slate-200 bg-slate-50"
+          }`}
+        >
+          <textarea
+            ref={inputRef}
+            value={message}
+            rows={1}
+            disabled={!canAsk}
+            onChange={(e) => {
+              setMessage(e.target.value);
+              // Grow with the text, up to a limit
+              e.target.style.height = "auto";
+              e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
+            }}
+            onKeyDown={(e) => {
+              // Enter sends, Shift+Enter adds a new line
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void ask(message.trim());
+              }
+            }}
+            placeholder={canAsk ? "Ask anything about your videos…" : "Waiting for a ready video…"}
+            maxLength={1000}
+            className="max-h-40 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2 text-sm outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
+          />
+          {busy ? (
+            <button
+              type="button"
+              onClick={() => abortRef.current?.abort()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-slate-800 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-900"
+            >
+              <span className="h-2.5 w-2.5 rounded-sm bg-white" /> Stop
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!canAsk || !message.trim()}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+            >
+              Ask <SendIcon />
+            </button>
           )}
         </div>
-      )}
-
-      {(answer || phase === "streaming") && (
-        <div className="mt-4 rounded-lg border border-gray-200 bg-white p-4">
-          <p className="whitespace-pre-wrap text-gray-900">
-            {answer}
-            {phase === "streaming" && <span className="ml-0.5 animate-pulse">▍</span>}
-          </p>
-        </div>
-      )}
-
-      {error && (
-        <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </div>
-      )}
-
-      {citations.length > 0 && (
-        <div className="mt-4">
-          <p className="mb-2 text-xs font-medium uppercase tracking-wide text-gray-500">Sources</p>
-          <ul className="space-y-2">
-            {citations.map((c) => (
-              <li key={c.n} className="rounded-lg border border-gray-200 bg-gray-50 p-3">
-                <div className="flex items-center justify-between gap-3">
-                  <p className="truncate text-sm font-medium text-gray-900">
-                    [{c.n}] {c.video_title ?? c.youtube_video_id}
-                  </p>
-                  <a
-                    href={c.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="shrink-0 rounded bg-blue-50 px-2 py-0.5 text-sm font-medium text-blue-700 hover:bg-blue-100"
-                  >
-                    ▶ {formatTime(c.start_sec)}
-                  </a>
-                </div>
-                <p className="mt-1 line-clamp-3 text-xs text-gray-600">{c.snippet}</p>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        <p className="mt-1.5 px-1 text-[11px] text-slate-500">
+          Enter to send · Shift+Enter for a new line · / to focus
+        </p>
+      </form>
     </section>
   );
 }
