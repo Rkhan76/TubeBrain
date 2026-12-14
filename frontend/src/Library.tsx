@@ -524,9 +524,11 @@ function VideoItem({
           disabled={!ready}
           className={`h-4 w-4 shrink-0 accent-indigo-600 ${compact ? "mt-1" : ""}`}
         />
-        {!compact && (
-          <Thumb youtubeId={video.youtube_video_id} url={video.thumbnail_url} />
-        )}
+        <Thumb
+          youtubeId={video.youtube_video_id}
+          url={video.thumbnail_url}
+          className={compact ? "h-10 w-[4.5rem]" : "h-12 w-20"}
+        />
         <div className="min-w-0 flex-1">
           <p className={`text-sm font-medium text-slate-900 ${compact ? "line-clamp-2" : "truncate"}`}>
             {video.title ?? video.youtube_video_id ?? "Untitled video"}
