@@ -1,24 +1,24 @@
 # TubeBrain: Architecture (components and their flows)
 
-TubeBrain = **App** made of 9 components. Pehle bada picture, phir har component ka apna flow.
+TubeBrain = an **App** made of 9 components. First the big picture, then the flow of each component.
 
-| # | Component | Kaam (ek line me) | Main files |
+| # | Component | Job (in one line) | Main files |
 |---|---|---|---|
-| 1 | Auth | Register, login, har request me user pehchanna | `api/auth.py`, `api/deps.py`, `core/security.py` |
-| 2 | Add YouTube video | Link se video/playlist library me daalna | `api/ingest.py`, `ingestion/youtube.py` |
-| 3 | Upload own video | Apni video file daalna | `api/upload.py`, `ingestion/media.py` |
-| 4 | Processing pipeline | Video ko searchable banana (background) | `ingestion/pipeline.py` |
-| 5 | Retrieval | Sawal ke liye sahi chunks dhoondna | `retrieval/*` |
-| 6 | Chat (RAG answer) | Chunks + history se answer aur citations | `api/chat.py`, `agent/answer.py` |
-| 7 | Conversation memory | Chat ko DB me save karna, history dena | `db/conversations.py` |
+| 1 | Auth | Register, login, identify the user on every request | `api/auth.py`, `api/deps.py`, `core/security.py` |
+| 2 | Add YouTube video | Add a video/playlist to the library from a link | `api/ingest.py`, `ingestion/youtube.py` |
+| 3 | Upload own video | Upload your own video file | `api/upload.py`, `ingestion/media.py` |
+| 4 | Processing pipeline | Make a video searchable (background) | `ingestion/pipeline.py` |
+| 5 | Retrieval | Find the right chunks for a question | `retrieval/*` |
+| 6 | Chat (RAG answer) | Answer and citations from chunks + history | `api/chat.py`, `agent/answer.py` |
+| 7 | Conversation memory | Save chats in the DB, provide history | `db/conversations.py` |
 | 8 | Library | Videos, playlists, delete, status | `api/videos.py`, `api/playlists.py` |
 | 9 | Frontend | UI, polling, streaming | `frontend/src/*` |
 
-Neeche **Providers** (swappable LLM/embedding), **Data model** aur **Future** bhi hai.
+Below there are also **Providers** (swappable LLM/embedding), the **Data model** and **Future**.
 
 ---
 
-## 0. Bada picture
+## 0. Big picture
 
 ```mermaid
 flowchart LR
@@ -50,292 +50,292 @@ flowchart LR
     CHAT -.-> LLM["LLM<br/>gpt-oss-120b on Groq"]
 ```
 
-**Do alag raste hain:**
-- **Likhne ka raasta (write path):** video aaya → 4 (pipeline) → chunks + vectors DB me.
-- **Padhne ka raasta (read path):** sawal aaya → 5 (retrieval) → 6 (LLM) → answer.
+**Two separate paths:**
+- **Write path:** a video comes in → 4 (pipeline) → chunks + vectors in the DB.
+- **Read path:** a question comes in → 5 (retrieval) → 6 (LLM) → answer.
 
 ---
 
 ## 1. Auth
 
-**Kaam:** user ko pehchanna. User id **hamesha token se** aati hai, request body se kabhi nahi.
+**Job:** identify the user. The user id **always comes from the token**, never from the request body.
 
 ```mermaid
 flowchart TD
-    A["Register / Login form"] --> B{"Kaunsa?"}
-    B -->|Register| C["Email lowercase + validate<br/>password 8 se 128 chars"]
-    C --> D["argon2 se password hash"]
-    D --> E{"Email pehle se hai?"}
-    E -->|"Haan, unique index"| F["409 account already exists"]
-    E -->|Nahi| G["User row save"]
-    B -->|Login| H["Email se user dhoondo"]
-    H --> I{"User mila aur password sahi?"}
-    I -->|Nahi| J["401 same message dono case me<br/>taaki email guess na ho"]
-    I -->|Haan| G
-    G --> K["JWT token banao, 7 din valid"]
-    K --> L["Frontend localStorage me token rakhta hai"]
+    A["Register / Login form"] --> B{"Which one?"}
+    B -->|Register| C["Lowercase + validate email<br/>password 8 to 128 chars"]
+    C --> D["Hash password with argon2"]
+    D --> E{"Email already exists?"}
+    E -->|"Yes, unique index"| F["409 account already exists"]
+    E -->|No| G["Save user row"]
+    B -->|Login| H["Look up user by email"]
+    H --> I{"User found and password correct?"}
+    I -->|No| J["401 same message in both cases<br/>so emails cannot be guessed"]
+    I -->|Yes| G
+    G --> K["Create JWT token, valid for 7 days"]
+    K --> L["Frontend keeps the token in localStorage"]
 
-    M["Koi bhi protected request"] --> N["Authorization: Bearer token"]
-    N --> O["get_current_user: token decode, user DB se"]
-    O -->|"Galat ya expire"| P["401, frontend login screen pe wapas"]
-    O -->|Sahi| Q["Endpoint chalta hai, user.id token se"]
+    M["Any protected request"] --> N["Authorization: Bearer token"]
+    N --> O["get_current_user: decode token, load user from DB"]
+    O -->|"Invalid or expired"| P["401, frontend goes back to the login screen"]
+    O -->|Valid| Q["Endpoint runs, user.id from the token"]
 ```
 
 ---
 
 ## 2. Add YouTube video
 
-**Kaam:** link se video ya playlist library me jodna. Kaam turant return hota hai, processing background me hoti hai.
+**Job:** add a video or playlist to the library from a link. The call returns immediately; processing happens in the background.
 
 ```mermaid
 flowchart TD
-    A["User link paste karta hai"] --> B["POST /ingest"]
-    B --> C["yt-dlp se sirf metadata<br/>title, channel, duration, playlist ke videos"]
+    A["User pastes a link"] --> B["POST /ingest"]
+    B --> C["Metadata only via yt-dlp<br/>title, channel, duration, videos in the playlist"]
     C --> D{"Result"}
-    D -->|"Galat link"| E["400 error"]
-    D -->|"YouTube fetch fail"| F["502 error"]
-    D -->|OK| G["save_ingest<br/>DB me tabhi likhte hain jab data aa gaya"]
-    G --> H["videos table: naya ya pehle se maujood"]
-    G --> I["user_videos: is user ko video link karo"]
-    G --> J["Playlist ho to playlists + playlist_videos"]
-    H --> K{"Video ka status?"}
-    K -->|"queued ya failed"| L["Background me process_video"]
-    K -->|"ready, kisi aur ne pehle process kiya"| M["Dobara process nahi, sirf link hua"]
-    L --> N["Response: videos ki list, status ke saath"]
+    D -->|"Invalid link"| E["400 error"]
+    D -->|"YouTube fetch failed"| F["502 error"]
+    D -->|OK| G["save_ingest<br/>write to the DB only once the data has arrived"]
+    G --> H["videos table: new or already existing"]
+    G --> I["user_videos: link this video to the user"]
+    G --> J["If it is a playlist: playlists + playlist_videos"]
+    H --> K{"Video status?"}
+    K -->|"queued or failed"| L["process_video in the background"]
+    K -->|"ready, already processed by someone else"| M["Not processed again, only linked"]
+    L --> N["Response: list of videos, with status"]
     M --> N
 ```
 
-**Zaroori idea (shared videos):** video aur uske chunks **sabke liye ek hi baar** bante hain. Har user ka `user_videos` row decide karta hai ki wo kya dekh/search kar sakta hai.
+**Key idea (shared videos):** a video and its chunks are created **only once for everyone**. Each user's `user_videos` row decides what that user can see/search.
 
 ---
 
 ## 3. Upload own video
 
-**Kaam:** user ki apni video file. Cloudinary me store hoti hai, YouTube ke captions nahi hote to Whisper se transcript banta hai.
+**Job:** the user's own video file. It is stored in Cloudinary, and if there are no YouTube captions, the transcript is created with Whisper.
 
 ```mermaid
 flowchart TD
-    A["User file chunta hai"] --> B["Frontend: size 100 MB se zyada? rok do"]
+    A["User picks a file"] --> B["Frontend: size over 100 MB? block it"]
     B --> C["POST /videos/upload"]
-    C --> D{"Cloudinary set up hai?"}
-    D -->|Nahi| E["503"]
-    D -->|Haan| F{"Extension sahi?<br/>mp4 mov webm mkv avi m4v"}
-    F -->|Nahi| G["400"]
-    F -->|Haan| H["Temp file me 1 MB ke tukdon me likho<br/>saath me sha256 hash"]
-    H --> I{"Size limit ya empty?"}
-    I -->|"Bahut bada"| J["413"]
+    C --> D{"Is Cloudinary set up?"}
+    D -->|No| E["503"]
+    D -->|Yes| F{"Valid extension?<br/>mp4 mov webm mkv avi m4v"}
+    F -->|No| G["400"]
+    F -->|Yes| H["Write to a temp file in 1 MB pieces<br/>computing a sha256 hash at the same time"]
+    H --> I{"Over the size limit or empty?"}
+    I -->|"Too large"| J["413"]
     I -->|"Empty"| K["400"]
-    I -->|OK| L{"Isi hash ki video pehle se hai?"}
-    L -->|"Haan"| M["Dobara upload nahi, wahi video reuse"]
-    L -->|Nahi| N["Cloudinary par upload"]
+    I -->|OK| L{"Does a video with this hash already exist?"}
+    L -->|"Yes"| M["No second upload, reuse that video"]
+    L -->|No| N["Upload to Cloudinary"]
     N --> O["Video row: source = upload<br/>status = queued"]
-    M --> P["user_videos me link"]
+    M --> P["Link in user_videos"]
     O --> P
-    P --> Q["Background me process_video"]
-    H --> R["Temp file hamesha delete"]
+    P --> Q["process_video in the background"]
+    H --> R["Temp file always deleted"]
 ```
 
 ---
 
 ## 4. Processing pipeline (background)
 
-**Kaam:** ek video ko searchable banana. Har step par `status` aur progress counts DB me update hote hain, frontend wahi dikhata hai.
+**Job:** make a video searchable. At each step `status` and progress counts are updated in the DB, and the frontend shows exactly those.
 
 ```mermaid
 flowchart TD
-    A["process_video(video_id)"] --> B{"claim_video:<br/>status queued ya failed?<br/>ek SQL UPDATE me"}
-    B -->|"Nahi, koi aur kar raha hai"| Z["Chup chap return"]
-    B -->|Haan| C["status = transcribing"]
-    C --> D{"Transcript DB me pehle se saved?"}
-    D -->|Haan| G
-    D -->|Nahi| E{"Video ka source?"}
-    E -->|youtube| F1["YouTube captions<br/>manual pehle, warna auto, en ya hi"]
-    E -->|upload| F2["Audio ko kuch minute ke windows me kaato<br/>Whisper se text, time shift karo"]
-    F1 --> F3["Noise tags hatao<br/>[Music] jaise"]
+    A["process_video(video_id)"] --> B{"claim_video:<br/>status queued or failed?<br/>in a single SQL UPDATE"}
+    B -->|"No, someone else is working on it"| Z["Return silently"]
+    B -->|Yes| C["status = transcribing"]
+    C --> D{"Transcript already saved in the DB?"}
+    D -->|Yes| G
+    D -->|No| E{"Video source?"}
+    E -->|youtube| F1["YouTube captions<br/>manual first, otherwise auto, en or hi"]
+    E -->|upload| F2["Cut the audio into windows of a few minutes<br/>text via Whisper, shift the timestamps"]
+    F1 --> F3["Remove noise tags<br/>like [Music]"]
     F2 --> F3
-    F3 --> F4["Transcript DB me save<br/>agla step fail ho to dobara fetch nahi"]
-    F4 --> G["segment_count save"]
-    G --> H["status = chunking<br/>~170 words ke chunks, 25 words overlap"]
-    H --> I["status = embedding<br/>8 chunks ke batch me vector banao<br/>har batch ke baad progress"]
-    I --> J["Chunks + vectors DB me store"]
+    F3 --> F4["Save transcript in the DB<br/>so it is not fetched again if the next step fails"]
+    F4 --> G["Save segment_count"]
+    G --> H["status = chunking<br/>chunks of ~170 words, 25 words overlap"]
+    H --> I["status = embedding<br/>create vectors in batches of 8 chunks<br/>progress after every batch"]
+    I --> J["Store chunks + vectors in the DB"]
     J --> K["status = ready"]
 
-    C -.->|"Koi bhi step fail"| X["status = failed + error_message"]
+    C -.->|"Any step fails"| X["status = failed + error_message"]
     H -.-> X
     I -.-> X
 ```
 
-**Status ki line:** `queued → transcribing → chunking → embedding → ready` (kahin bhi fail → `failed`).
+**Status line:** `queued → transcribing → chunking → embedding → ready` (failure anywhere → `failed`).
 
-**Server restart par:** startup par jo videos beech ke status me atke hain unhe `queued` kar ke dobara chalate hain (alag thread me).
+**On server restart:** at startup, videos stuck in an in-between status are set back to `queued` and run again (in a separate thread).
 
 ---
 
 ## 5. Retrieval (hybrid search)
 
-**Kaam:** sawal ke liye sabse relevant chunks. Meaning wali search + words wali search, dono ko mila kar.
+**Job:** the most relevant chunks for a question. Meaning-based search + word-based search, combined.
 
 ```mermaid
 flowchart TD
-    Q["Search query"] --> E["Embedding model:<br/>query ka vector"]
-    Q --> K["Keyword search<br/>Postgres full text, simple config Hindi ke liye"]
+    Q["Search query"] --> E["Embedding model:<br/>vector of the query"]
+    Q --> K["Keyword search<br/>Postgres full text, simple config for Hindi"]
     E --> V["Vector search<br/>pgvector cosine, HNSW index"]
-    SCOPE["Sirf is user ke videos<br/>user_videos se, aur selected video_ids"] --> V
+    SCOPE["Only this user's videos<br/>from user_videos, and the selected video_ids"] --> V
     SCOPE --> K
-    V -->|"top 30 ids"| R["RRF fusion<br/>sirf rank dekhta hai, score nahi"]
+    V -->|"top 30 ids"| R["RRF fusion<br/>looks only at rank, not score"]
     K -->|"top 30 ids"| R
-    R -->|"top 5"| S["Chunk + Video rows laao"]
-    S --> T["SearchHit banao<br/>text, start_sec, url with timestamp"]
+    R -->|"top 5"| S["Fetch Chunk + Video rows"]
+    S --> T["Build SearchHit<br/>text, start_sec, url with timestamp"]
 ```
 
-**Security:** user ka filter `vector_search` / `keyword_search` ke **andar** hai, isliye koi caller bhool nahi sakta.
+**Security:** the user filter lives **inside** `vector_search` / `keyword_search`, so no caller can forget it.
 
 ---
 
 ## 6. Chat (RAG answer)
 
-**Kaam:** sawal + history + chunks se answer, citations code se banti hain (LLM timestamps nahi likhta).
+**Job:** an answer from the question + history + chunks; citations are built by code (the LLM does not write timestamps).
 
 ```mermaid
 flowchart TD
-    A["User sawal bhejta hai"] --> B["POST /chat/stream<br/>message, video_ids, conversation_id"]
-    B --> C["Conversation load: last 10 messages<br/>7. Conversation memory"]
-    C --> D["Search query = pichhla sawal + naya sawal"]
+    A["User sends a question"] --> B["POST /chat/stream<br/>message, video_ids, conversation_id"]
+    B --> C["Load conversation: last 10 messages<br/>7. Conversation memory"]
+    C --> D["Search query = previous question + new question"]
     D --> E["5. Retrieval: top 5 chunks"]
-    E --> F{"Chunks mile?"}
-    F -->|Nahi| G["Fixed jawab: kuch nahi mila<br/>LLM call nahi, tokens bachte hain"]
-    F -->|Haan| H["Prompt banao"]
+    E --> F{"Chunks found?"}
+    F -->|No| G["Fixed reply: nothing found<br/>no LLM call, saves tokens"]
+    F -->|Yes| H["Build the prompt"]
     H --> H1["system prompt: rules"]
-    H --> H2["purani history, [n] hata ke"]
+    H --> H2["old history, with [n] removed"]
     H --> H3["context: numbered chunks"]
-    H --> H4["sawal + answer language"]
+    H --> H4["question + answer language"]
     H1 --> I["LLM stream"]
     H2 --> I
     H3 --> I
     H4 --> I
-    I --> J["delta events: answer tukdon me"]
-    J --> K["Answer me se [n] nikalo"]
-    K --> L["n ko chunks se map karke citations<br/>video, timestamp, YouTube link"]
-    L --> M["Turn DB me save<br/>question + answer + citations"]
+    I --> J["delta events: answer in pieces"]
+    J --> K["Extract [n] from the answer"]
+    K --> L["Map n to chunks to make citations<br/>video, timestamp, YouTube link"]
+    L --> M["Save the turn in the DB<br/>question + answer + citations"]
     G --> M
     M --> N["done event: citations + conversation_id"]
 ```
 
-**Stream ke events:** `status(searching)` → `status(generating)` → `delta...` → `done` (ya `error`).
+**Stream events:** `status(searching)` → `status(generating)` → `delta...` → `done` (or `error`).
 
 ---
 
 ## 7. Conversation memory
 
-**Kaam:** chat ko server par yaad rakhna. Abhi short-term (last N messages). Long-term retrieval baad me.
+**Job:** remember the chat on the server. Currently short-term (last N messages). Long-term retrieval comes later.
 
 ```mermaid
 flowchart TD
-    A["Naya sawal"] --> B{"conversation_id hai?"}
-    B -->|Nahi| C["Nayi conversation, history khali"]
-    B -->|Haan| D{"Ye conversation is user ki hai?"}
-    D -->|Nahi| E["404 Conversation not found"]
-    D -->|Haan| F["Last 10 messages, purane se naye"]
-    C --> G["Prompt me history"]
+    A["New question"] --> B{"Is there a conversation_id?"}
+    B -->|No| C["New conversation, empty history"]
+    B -->|Yes| D{"Does this conversation belong to this user?"}
+    D -->|No| E["404 Conversation not found"]
+    D -->|Yes| F["Last 10 messages, oldest to newest"]
+    C --> G["History goes into the prompt"]
     F --> G
-    G --> H["Answer complete hone par:<br/>user message + assistant message ek saath save"]
-    H --> I["Fail ya Stop par kuch save nahi, adhi entry nahi"]
+    G --> H["When the answer is complete:<br/>save user message + assistant message together"]
+    H --> I["On failure or Stop nothing is saved, no half entries"]
 
     R["Page refresh"] --> S["GET /conversations/latest"]
-    S --> T["Aakhri chat ke messages wapas UI me"]
-    U["New chat button"] --> V["conversation_id null, purani DB me safe"]
-    W["Chats dropdown"] --> X["GET /conversations: sab chats, naye pehle"]
-    X --> Y["Click: GET /conversations/id, us chat ke messages UI me"]
-    X --> Z["Trash: DELETE /conversations/id, messages cascade se delete"]
-    X --> P1["Pagination: ?page= aur ?page_size=, response me items + total, 8 chats per page"]
-    X --> S1["Search box: ?q= title aur message text dono me, 250ms ruk ke"]
-    X --> R1["Pencil: PATCH /conversations/id, naya title"]
+    S --> T["Messages of the last chat come back into the UI"]
+    U["New chat button"] --> V["conversation_id null, old one stays safe in the DB"]
+    W["Chats dropdown"] --> X["GET /conversations: all chats, newest first"]
+    X --> Y["Click: GET /conversations/id, that chat's messages into the UI"]
+    X --> Z["Trash: DELETE /conversations/id, messages deleted by cascade"]
+    X --> P1["Pagination: ?page= and ?page_size=, response has items + total, 8 chats per page"]
+    X --> S1["Search box: ?q= in both title and message text, after a 250ms pause"]
+    X --> R1["Pencil: PATCH /conversations/id, new title"]
 ```
 
-### Future: chat ko retrieval source banana
+### Future: make chat a retrieval source
 
 ```mermaid
 flowchart TD
-    Q["Naya sawal"] --> S["Short-term: last 10 messages<br/>seedha prompt me (abhi bana hai)"]
-    Q --> L{"Purani chats se<br/>kuch chahiye?"}
-    L -->|Haan| V[("message_embeddings<br/>alag table, chunks se alag")]
-    V --> R["Relevant purane messages"]
-    L -->|Nahi| P
+    Q["New question"] --> S["Short-term: last 10 messages<br/>straight into the prompt (built now)"]
+    Q --> L{"Need anything<br/>from old chats?"}
+    L -->|Yes| V[("message_embeddings<br/>separate table, separate from chunks")]
+    V --> R["Relevant old messages"]
+    L -->|No| P
     S --> P["Prompt"]
     R --> P
     P --> LLM["LLM"]
 ```
 
-`messages` me `user_id` isi liye rakha hai. Video index (`chunks`) aur chat index alag rahenge.
+`user_id` is kept in `messages` for this reason. The video index (`chunks`) and the chat index will stay separate.
 
 ---
 
 ## 8. Library
 
-**Kaam:** user ke videos aur playlists dikhana/manage karna, aur processing status dena.
+**Job:** show/manage the user's videos and playlists, and provide the processing status.
 
 ```mermaid
 flowchart TD
-    A["Library load"] --> B["GET /videos<br/>sirf is user ke user_videos, poori list (sirf metadata)"]
-    B --> B1["Screen par pagination: har group (playlist) me 8 videos per page<br/>grouping, select all aur filter poori list par chalte hain"]
+    A["Library load"] --> B["GET /videos<br/>only this user's user_videos, the full list (metadata only)"]
+    B --> B1["Pagination on screen: 8 videos per page in each group (playlist)<br/>grouping, select all and filter work on the full list"]
     A --> C["GET /playlists"]
-    D["Processing ho rahi video"] --> E["GET /videos/status<br/>har 1.5 sec polling<br/>jab tak ready ya failed"]
+    D["Video being processed"] --> E["GET /videos/status<br/>polling every 1.5 sec<br/>until ready or failed"]
 
-    F["Video delete"] --> G["DELETE /videos/id"]
-    G --> H["user_videos row hatao<br/>aur is user ki playlists se bhi"]
-    H --> I{"Source upload hai<br/>aur kisi ke paas nahi bacha?"}
-    I -->|Haan| J["Cloudinary file, transcript, chunks sab delete"]
-    I -->|"Nahi, YouTube ya koi aur rakhta hai"| K["Video shared rehta hai, sirf link hata"]
+    F["Delete video"] --> G["DELETE /videos/id"]
+    G --> H["Remove the user_videos row<br/>and also from this user's playlists"]
+    H --> I{"Source is upload<br/>and nobody else has it left?"}
+    I -->|Yes| J["Delete Cloudinary file, transcript, chunks, everything"]
+    I -->|"No, YouTube or someone else has it"| K["Video stays shared, only the link is removed"]
 
-    L["Playlist banao / rename / delete"] --> M["/playlists endpoints"]
-    N["Video add ya remove playlist se"] --> M
-    O["Transcript dekho"] --> P["GET /videos/id/transcript"]
+    L["Create / rename / delete playlist"] --> M["/playlists endpoints"]
+    N["Add or remove video from playlist"] --> M
+    O["View transcript"] --> P["GET /videos/id/transcript"]
 ```
 
 ---
 
 ## 9. Frontend
 
-**Kaam:** UI. Login ke baad ek screen: left me Library, right me Chat.
+**Job:** the UI. After login, a single screen: Library on the left, Chat on the right.
 
 ```mermaid
 flowchart TD
     A["App"] --> B{"Logged in?"}
-    B -->|Nahi| C["Login screen"]
-    B -->|Haan| D["Dashboard"]
-    D --> E{"Library me videos hain?"}
-    E -->|Nahi| F["Welcome screen + Add link box"]
-    E -->|Haan| G["Work screen"]
+    B -->|No| C["Login screen"]
+    B -->|Yes| D["Dashboard"]
+    D --> E{"Are there videos in the Library?"}
+    E -->|No| F["Welcome screen + Add link box"]
+    E -->|Yes| G["Work screen"]
     G --> H["Left: Library<br/>videos, playlists, selection"]
     G --> I["Right: Chat"]
     H -->|"selected video ids"| I
-    I -->|"chat shuru hui"| J["Layout badlo:<br/>chat 3/4, library 1/4"]
-    I -->|"citations ke video ids"| H
-    K["Add link ya upload"] --> L["Status polling 1.5s"]
-    L --> M["Sab ready: toast dikhao"]
-    N["Citation click"] --> O["Player: YouTube ya uploaded file, us second se"]
-    P["Page load"] --> Q["Latest conversation restore"]
+    I -->|"chat started"| J["Change layout:<br/>chat 3/4, library 1/4"]
+    I -->|"video ids of citations"| H
+    K["Add link or upload"] --> L["Status polling 1.5s"]
+    L --> M["All ready: show toast"]
+    N["Citation click"] --> O["Player: YouTube or uploaded file, from that second"]
+    P["Page load"] --> Q["Restore latest conversation"]
 ```
 
-**Server state:** TanStack Query (`videos`, `playlists`, statuses). **Streaming:** `fetch` + `ReadableStream` (EventSource sirf GET karta hai, humein POST chahiye).
+**Server state:** TanStack Query (`videos`, `playlists`, statuses). **Streaming:** `fetch` + `ReadableStream` (EventSource only does GET, and we need POST).
 
 ---
 
 ## Providers (swappable)
 
-LLM aur embedding `.env` se badalte hain, code nahi.
+The LLM and embedding are changed through `.env`, not code.
 
 ```mermaid
 flowchart LR
     CODE["App code<br/>get_llm, get_embedder"] --> L["LLM provider<br/>openai_compatible"]
     CODE --> E["Embedding provider"]
-    L --> L1["Groq gpt-oss-120b (abhi)"]
+    L --> L1["Groq gpt-oss-120b (current)"]
     L --> L2["OpenAI, Ollama, OpenRouter..."]
-    E --> E1["local bge-m3, 1024 dim (abhi)"]
+    E --> E1["local bge-m3, 1024 dim (current)"]
     E --> E2["Remote OpenAI-style API"]
 ```
 
-Embedding model badla to vector size badlegi, `chunks` dobara embed karne padenge (purane aur naye vectors mix nahi ho sakte).
+If the embedding model is changed, the vector size will change and `chunks` must be re-embedded (old and new vectors cannot be mixed).
 
 ---
 
@@ -372,15 +372,15 @@ erDiagram
                jsonb citations }
 ```
 
-- **Shared:** `videos`, `video_transcripts`, `chunks` (ek baar process, sab use karte hain).
+- **Shared:** `videos`, `video_transcripts`, `chunks` (processed once, used by everyone).
 - **Private per user:** `user_videos`, `playlists`, `conversations`, `messages`.
 
 ---
 
-## Abhi nahi bana (future)
+## Not built yet (future)
 
-- Chat ko retrieval source banana (section 7 ka future diagram).
-- Lambi chats ke liye summary.
-- Reranker (fusion ke baad), aur agent loop (ek LLM call ki jagah).
-- Redis worker (abhi background tasks FastAPI ke andar chalte hain).
-- Alembic migrations (abhi `create_all` aur `ALTER ... IF NOT EXISTS`).
+- Make chat a retrieval source (the future diagram in section 7).
+- Summaries for long chats.
+- Reranker (after fusion), and an agent loop (instead of a single LLM call).
+- Redis worker (currently background tasks run inside FastAPI).
+- Alembic migrations (currently `create_all` and `ALTER ... IF NOT EXISTS`).
