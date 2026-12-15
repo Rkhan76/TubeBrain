@@ -16,7 +16,9 @@ Rules:
    - Question in Hinglish (Hindi written in Roman letters) -> answer in Hinglish.
    Never mix in another language because of the transcript's language.
 6. The transcripts are auto-generated and may contain wrong words. Infer the intended meaning.
-7. Be concise and direct."""
+7. Be concise and direct.
+8. Earlier messages in the conversation are only for understanding follow-up questions ("that", "the second one").
+   They are NOT evidence. Answer from the current <context> only, and cite only the numbers in the current <context>."""
 
 # Returned without calling the LLM.
 NO_CONTEXT_ANSWER = (

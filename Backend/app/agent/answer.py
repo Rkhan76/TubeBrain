@@ -27,13 +27,33 @@ def _mmss(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
-def _build_messages(question: str, hits: list[SearchHit]) -> list[dict[str, str]]:
+def _clean_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Old turns as plain role/content. The [n] markers are removed: they pointed at the excerpts of THAT
+    turn, and would be confused with the numbers of the current <context>. Long answers are cut short
+    to protect the token limit."""
+    return [
+        {"role": m["role"], "content": re.sub(r"\s*\[[\d,\s]+\]", "", m["content"])[:1500]}
+        for m in history
+    ]
+
+
+def _search_query(question: str, history: list[dict[str, str]]) -> str:
+    """A follow-up like "give an example of that" has no meaning alone, so the search also gets the previous
+    user question. Cheap (no extra LLM call); an LLM rewrite can replace it later."""
+    previous = [m["content"] for m in history if m["role"] == "user"]
+    return f"{previous[-1]} {question}" if previous else question
+
+
+def _build_messages(
+    question: str, hits: list[SearchHit], history: list[dict[str, str]]
+) -> list[dict[str, str]]:
     context = "\n\n".join(
         f"[{n}] Video: {hit.video_title or hit.youtube_video_id} @ {_mmss(hit.start_sec)}\n{hit.text}"
         for n, hit in enumerate(hits, start=1)
     )
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
+        *_clean_history(history),
         {
             "role": "user",
             "content": (
@@ -75,19 +95,27 @@ def _citations(answer: str, hits: list[SearchHit]) -> list[dict]:
 
 
 def answer_question(
-    db: Session, user_id: int, question: str, video_ids: list[int] | None = None
+    db: Session,
+    user_id: int,
+    question: str,
+    video_ids: list[int] | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> dict:
-    hits = hybrid_search(db, question, user_id, top_k=settings.rag_top_k, video_ids=video_ids)
+    history = history or []
+    hits = hybrid_search(db, _search_query(question, history), user_id, top_k=settings.rag_top_k, video_ids=video_ids)
     if not hits:
         # If nothing was found at all, there is no point calling the LLM (it also saves tokens)
         return {"answer": NO_CONTEXT_ANSWER, "citations": []}
 
-    answer = get_llm().complete(_build_messages(question, hits))
+    answer = get_llm().complete(_build_messages(question, hits, history))
     return {"answer": answer, "citations": _citations(answer, hits)}
 
 
 def stream_answer(
-    user_id: int, question: str, video_ids: list[int] | None = None
+    user_id: int,
+    question: str,
+    video_ids: list[int] | None = None,
+    history: list[dict[str, str]] | None = None,
 ) -> Iterator[dict]:
     """Yields events:
          {"type": "status", "stage": "searching"}                  search started
@@ -102,9 +130,10 @@ def stream_answer(
     # can see that work is in progress (search + model load can take a few seconds).
     yield {"type": "status", "stage": "searching"}
 
+    history = history or []
     with SessionLocal() as db:
         hits = hybrid_search(
-            db, question, user_id, top_k=settings.rag_top_k, video_ids=video_ids
+            db, _search_query(question, history), user_id, top_k=settings.rag_top_k, video_ids=video_ids
         )
 
     if not hits:
@@ -116,7 +145,7 @@ def stream_answer(
     yield {"type": "status", "stage": "generating", "chunks": len(hits)}
 
     parts: list[str] = []
-    for piece in get_llm().stream(_build_messages(question, hits)):
+    for piece in get_llm().stream(_build_messages(question, hits, history)):
         parts.append(piece)
         yield {"type": "delta", "text": piece}
 

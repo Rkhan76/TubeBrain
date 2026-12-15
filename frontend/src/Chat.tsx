@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
-import { fetchVideos, streamChat, type Citation } from "./api";
+import { fetchLatestConversation, fetchVideos, streamChat, type Citation } from "./api";
 import { PlayIcon, SendIcon, SparkleIcon } from "./icons";
 import Logo from "./Logo";
 import Markdown from "./Markdown";
@@ -82,6 +82,40 @@ export default function Chat({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const nextId = useRef(1);
+  // Which saved conversation these turns belong to. null = the next question starts a new one.
+  const conversationId = useRef<number | null>(null);
+
+  // Bring back the last conversation after a refresh (the server keeps it)
+  useEffect(() => {
+    let cancelled = false;
+    fetchLatestConversation()
+      .then((conv) => {
+        if (cancelled || !conv) return;
+        const restored: Turn[] = [];
+        // Messages are saved in pairs: question, then its answer
+        for (let i = 0; i + 1 < conv.messages.length; i += 2) {
+          const [q, a] = [conv.messages[i], conv.messages[i + 1]];
+          restored.push({
+            id: nextId.current++,
+            question: q.content,
+            answer: a.content,
+            citations: a.citations,
+            status: "done",
+            waitText: "",
+            error: null,
+          });
+        }
+        conversationId.current = conv.id;
+        // Only fill an empty chat: if the user already asked something, leave it alone
+        setTurns((prev) => (prev.length === 0 ? restored : prev));
+      })
+      .catch(() => {
+        /* no history is not an error: the chat just starts empty */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Same query as the Library, so this shares its cached data (no extra request)
   const videos = useQuery({ queryKey: ["videos"], queryFn: fetchVideos });
@@ -145,7 +179,7 @@ export default function Chat({
     let finished = false;
     try {
       await streamChat(
-        { message: question, videoIds },
+        { message: question, videoIds, conversationId: conversationId.current },
         (event) => {
           if (event.type === "status") {
             patch({
@@ -162,6 +196,7 @@ export default function Chat({
             );
           } else if (event.type === "done") {
             finished = true;
+            conversationId.current = event.conversation_id; // the next question continues this chat
             patch({ citations: event.citations, status: "done" });
           } else {
             finished = true;
@@ -185,6 +220,7 @@ export default function Chat({
 
   function newChat() {
     abortRef.current?.abort();
+    conversationId.current = null; // the old chat stays saved; the next question starts a fresh one
     setTurns([]);
     setMessage("");
   }

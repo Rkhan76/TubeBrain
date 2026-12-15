@@ -33,6 +33,46 @@ class User(Base):
     )
 
 
+class Conversation(Base):
+    """One chat thread. A user can have many; "New chat" starts a new row and keeps the old one."""
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str | None] = mapped_column(String(120))   # first question, shortened
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), index=True
+    )
+
+
+class Message(Base):
+    """One turn half: the user's question or the assistant's answer.
+
+    Only the plain text is stored (not the <context> chunks of that turn: those are re-retrieved
+    every time). Citations are kept so an old chat can be shown again with working source links.
+
+    FUTURE (chat as a retrieval source): user_id is stored here on purpose, so messages can later be
+    searched per user without a join. When that is built, add a separate `message_embeddings` table
+    (message_id, embedding, model) instead of mixing messages into `chunks`: video search and chat
+    memory must stay two separate indexes."""
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(16))        # "user" | "assistant"
+    content: Mapped[str] = mapped_column(Text)
+    citations: Mapped[list | None] = mapped_column(JSONB)   # assistant messages only
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
 class UserVideo(Base):
     """Which user has added which video. Videos/chunks are shared by everyone (processed once),
     but a user only sees (and can search) the videos that have a row here for them.

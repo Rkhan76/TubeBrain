@@ -9,8 +9,10 @@ from sqlalchemy.orm import Session
 
 from app.agent.answer import answer_question, stream_answer
 from app.api.deps import get_current_user
+from app.core.config import settings
+from app.db import conversations
 from app.db.models import User
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
 from app.providers.embedding import EmbeddingError
 from app.providers.llm import LLMError, LLMRateLimited
 
@@ -21,6 +23,7 @@ router = APIRouter(tags=["chat"])
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     video_ids: list[int] | None = None    # None/empty = all ready videos
+    conversation_id: int | None = None    # None = start a new conversation
 
 
 class CitationOut(BaseModel):
@@ -40,6 +43,18 @@ class CitationOut(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     citations: list[CitationOut]
+    conversation_id: int
+
+
+class MessageOut(BaseModel):
+    role: str
+    content: str
+    citations: list[CitationOut] = []
+
+
+class ConversationOut(BaseModel):
+    id: int
+    messages: list[MessageOut]
 
 
 def _rate_limit_message(e: LLMRateLimited) -> str:
@@ -47,16 +62,47 @@ def _rate_limit_message(e: LLMRateLimited) -> str:
     return f"{e}. Please try again{wait}."
 
 
+def _load_history(db: Session, user_id: int, conversation_id: int | None) -> list[dict[str, str]]:
+    """The last N messages of the conversation (oldest first) as role/content, ready for the LLM.
+    A new conversation has none. Someone else's (or a missing) conversation is a 404."""
+    if conversation_id is None:
+        return []
+    if conversations.get_conversation(db, user_id, conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    rows = conversations.messages_of(db, conversation_id, limit=settings.chat_history_messages)
+    return [{"role": m.role, "content": m.content} for m in rows]
+
+
+# The conversation the user was in last, so a page refresh brings the chat back. null = no chat yet.
+@router.get("/conversations/latest", response_model=ConversationOut | None)
+def latest_conversation(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    conv = conversations.latest_conversation(db, user.id)
+    if conv is None:
+        return None
+    return {
+        "id": conv.id,
+        "messages": [
+            {"role": m.role, "content": m.content, "citations": m.citations or []}
+            for m in conversations.messages_of(db, conv.id)
+        ],
+    }
+
+
 # Full answer in one go (no streaming). This is `def` (not async): embedding and LLM calls are blocking.
-# TODO: conversation history.
 @router.post("/chat", response_model=ChatResponse)
 def chat(
     body: ChatRequest,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
+    question = body.message.strip()
+    history = _load_history(db, user.id, body.conversation_id)
     try:
-        return answer_question(db, user.id, body.message.strip(), body.video_ids)
+        result = answer_question(db, user.id, question, body.video_ids, history)
+        conversation_id = conversations.save_turn(
+            db, user.id, body.conversation_id, question, result["answer"], result["citations"]
+        )
+        return {**result, "conversation_id": conversation_id}
     except LLMRateLimited as e:
         raise HTTPException(status_code=429, detail=_rate_limit_message(e))
     except LLMError as e:
@@ -75,10 +121,23 @@ def _sse(event: dict) -> str:
 @router.post("/chat/stream")
 def chat_stream(body: ChatRequest, user: User = Depends(get_current_user)):
     user_id = user.id   # read now: the generator below runs after the request's session is closed
+    question = body.message.strip()
+    # Loaded BEFORE the stream starts, so a bad conversation_id can still be a normal 404
+    with SessionLocal() as db:
+        history = _load_history(db, user_id, body.conversation_id)
 
     def events() -> Iterator[str]:
+        parts: list[str] = []
         try:
-            for event in stream_answer(user_id, body.message.strip(), body.video_ids):
+            for event in stream_answer(user_id, question, body.video_ids, history):
+                if event["type"] == "delta":
+                    parts.append(event["text"])
+                elif event["type"] == "done":
+                    # The whole turn is saved only now, once the answer is complete
+                    with SessionLocal() as db:
+                        event["conversation_id"] = conversations.save_turn(
+                            db, user_id, body.conversation_id, question, "".join(parts), event["citations"]
+                        )
                 yield _sse(event)
         except LLMRateLimited as e:
             yield _sse({"type": "error", "message": _rate_limit_message(e)})

@@ -182,16 +182,34 @@ export type Citation = {
 export type ChatResponse = {
   answer: string;
   citations: Citation[];
+  conversation_id: number;
 };
 
-// If videoIds is empty, use all ready videos; otherwise only the selected videos
-export async function chat(args: { message: string; videoIds: number[] }): Promise<ChatResponse> {
+// Matches ConversationOut in backend/app/api/chat.py
+export type ConversationMessage = { role: "user" | "assistant"; content: string; citations: Citation[] };
+export type Conversation = { id: number; messages: ConversationMessage[] };
+
+// The chat the user was last in (so a refresh brings it back). null = no chat yet.
+export async function fetchLatestConversation(): Promise<Conversation | null> {
+  const res = await authFetch("/api/conversations/latest");
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+// If videoIds is empty, use all ready videos; otherwise only the selected videos.
+// conversationId: null = start a new conversation.
+export async function chat(args: {
+  message: string;
+  videoIds: number[];
+  conversationId: number | null;
+}): Promise<ChatResponse> {
   const res = await authFetch("/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       message: args.message,
       video_ids: args.videoIds.length > 0 ? args.videoIds : null,
+      conversation_id: args.conversationId,
     }),
   });
   if (!res.ok) throw new Error(await errorMessage(res));
@@ -202,13 +220,13 @@ export async function chat(args: { message: string; videoIds: number[] }): Promi
 export type ChatEvent =
   | { type: "status"; stage: "searching" | "generating"; chunks?: number } // intermediate progress
   | { type: "delta"; text: string } // next chunk of the answer
-  | { type: "done"; citations: Citation[] } // answer complete, now the sources
+  | { type: "done"; citations: Citation[]; conversation_id: number } // answer complete, now the sources
   | { type: "error"; message: string };
 
 // Reads the answer in chunks. Calls onEvent for every event.
 // (EventSource only does GET but we need POST, hence fetch + ReadableStream.)
 export async function streamChat(
-  args: { message: string; videoIds: number[] },
+  args: { message: string; videoIds: number[]; conversationId: number | null },
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -218,6 +236,7 @@ export async function streamChat(
     body: JSON.stringify({
       message: args.message,
       video_ids: args.videoIds.length > 0 ? args.videoIds : null,
+      conversation_id: args.conversationId,
     }),
     signal,
   });

@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     # How many chunks to send to the LLM per question (Groq free limit: 8K tokens/min)
     rag_top_k: int = 5
 
+    # How many of the latest chat messages (questions + answers together) go to the LLM as history.
+    # Each one costs tokens, so keep this small while on the Groq free limit.
+    chat_history_messages: int = 10
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

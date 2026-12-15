@@ -66,6 +66,25 @@ but the matching sentence can be in the middle of the chunk.
 a couple of seconds earlier. Chunk size is a trade-off: bigger chunks give more context to the model but less
 precise links.
 
+### 2.4 Chat history and follow-up questions
+**Problem.** Every question was independent, so "give an example of that" had no meaning for the model or for
+the search.
+
+**Solution.** Chats are stored in `conversations` and `messages` tables. Each request sends a `conversation_id`;
+the server loads the last 10 messages (`CHAT_HISTORY_MESSAGES`) and puts them between the system prompt and the
+new question. For retrieval, the search query is the previous user question plus the new one. A turn (question +
+answer) is saved only when the answer completes, so a failed or stopped answer leaves no half turn. On page
+load the frontend restores the latest conversation.
+
+**Why.** The server owns the history, so it survives a refresh and the client cannot tamper with it. Old answers
+have their `[n]` markers stripped, because those numbers pointed at the excerpts of that turn and would clash
+with the current ones; a prompt rule says history is not evidence. Joining the previous question is a cheap
+stand-in for an LLM "rewrite the question" call (saves free-tier tokens), at the cost of occasionally adding
+noise when the topic changes.
+
+**Prepared for later.** `messages` keeps `user_id` so chat can become a retrieval source. That should be a
+separate `message_embeddings` table and a separate search, never mixed into `chunks`.
+
 ---
 
 ## 3. Uploading personal videos
@@ -245,7 +264,7 @@ assistant. Adding an evaluation set for retrieval quality is the next planned st
 ## 7. Still open
 
 - Citation timestamp precision (section 2.3).
-- Chat history and follow-up questions: each question is currently independent.
+- Chat as a retrieval source, a conversation list/sidebar, and summaries for very long chats (section 2.4).
 - Retrieval is global top-5, so one video can crowd out others when several are selected.
 - Uploaded video URLs are public but unguessable. Signed (authenticated) URLs would be stricter.
 - No automated tests or retrieval evaluation yet.
