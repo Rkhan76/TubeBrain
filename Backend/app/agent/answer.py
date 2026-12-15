@@ -61,7 +61,9 @@ def _build_messages(
                 f"Question: {question}\n\n"
                 # Even if the transcript is Hindi, the answer should come in the question's language
                 f"Answer language: {detect_language(question)}. "
-                "Write the whole answer in this language, even if the context is in another language."
+                "Write the whole answer in this language, even if the context is in another language. "
+                # Old answers in the history have no [n] marks, so the model may copy that style: remind it
+                "Cite every claim with the excerpt number, like [1]."
             ),
         },
     ]
@@ -76,6 +78,10 @@ def _cited_numbers(answer: str, max_n: int) -> list[int]:
 
 
 def _citations(answer: str, hits: list[SearchHit]) -> list[dict]:
+    numbers = _cited_numbers(answer, len(hits))
+    if not numbers and answer.strip() != NO_CONTEXT_ANSWER:
+        # The model forgot the [n] marks: still show the best excerpts, so the user gets timestamps
+        numbers = list(range(1, min(3, len(hits)) + 1))
     return [
         {
             "n": n,
@@ -90,7 +96,7 @@ def _citations(answer: str, hits: list[SearchHit]) -> list[dict]:
             "url": hits[n - 1].url,
             "snippet": hits[n - 1].text,
         }
-        for n in _cited_numbers(answer, len(hits))
+        for n in numbers
     ]
 
 
