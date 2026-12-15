@@ -264,7 +264,7 @@ assistant. Adding an evaluation set for retrieval quality is the next planned st
 ## 7. Still open
 
 - Citation timestamp precision (section 2.3).
-- Chat as a retrieval source, a conversation list/sidebar, and summaries for very long chats (section 2.4).
+- Chat as a retrieval source and summaries for very long chats (section 2.4).
 - Retrieval is global top-5, so one video can crowd out others when several are selected.
 - Uploaded video URLs are public but unguessable. Signed (authenticated) URLs would be stricter.
 - No automated tests or retrieval evaluation yet.

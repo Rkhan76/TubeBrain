@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { fetchLatestConversation, fetchVideos, streamChat, type Citation } from "./api";
+import {
+  deleteConversation,
+  fetchConversation,
+  fetchLatestConversation,
+  fetchVideos,
+  streamChat,
+  type Citation,
+  type Conversation,
+} from "./api";
+import ChatHistory from "./ChatHistory";
 import { PlayIcon, SendIcon, SparkleIcon } from "./icons";
 import Logo from "./Logo";
 import Markdown from "./Markdown";
@@ -68,10 +77,14 @@ function Waiting({ text }: { text: string }) {
 export default function Chat({
   videoIds,
   onActiveChange,
+  wide,
+  onToggleWide,
   onCitedChange,
 }: {
   videoIds: number[];
   onActiveChange: (active: boolean) => void;
+  wide: boolean; // chat panel is in its big layout
+  onToggleWide: () => void;
   onCitedChange: (ids: number[]) => void;
 }) {
   const { playOnClick } = usePlayer();
@@ -82,8 +95,34 @@ export default function Chat({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const nextId = useRef(1);
+  const queryClient = useQueryClient();
   // Which saved conversation these turns belong to. null = the next question starts a new one.
+  // The ref is read inside ask(); the state is only for highlighting the open chat in the list.
   const conversationId = useRef<number | null>(null);
+  const [activeConv, setActiveConv] = useState<number | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null); // a chat from the list failed to open
+  function selectConversation(id: number | null) {
+    conversationId.current = id;
+    setActiveConv(id);
+  }
+
+  // Saved messages come in pairs: question, then its answer
+  function turnsOf(conv: Conversation): Turn[] {
+    const result: Turn[] = [];
+    for (let i = 0; i + 1 < conv.messages.length; i += 2) {
+      const [q, a] = [conv.messages[i], conv.messages[i + 1]];
+      result.push({
+        id: nextId.current++,
+        question: q.content,
+        answer: a.content,
+        citations: a.citations,
+        status: "done",
+        waitText: "",
+        error: null,
+      });
+    }
+    return result;
+  }
 
   // Bring back the last conversation after a refresh (the server keeps it)
   useEffect(() => {
@@ -91,23 +130,9 @@ export default function Chat({
     fetchLatestConversation()
       .then((conv) => {
         if (cancelled || !conv) return;
-        const restored: Turn[] = [];
-        // Messages are saved in pairs: question, then its answer
-        for (let i = 0; i + 1 < conv.messages.length; i += 2) {
-          const [q, a] = [conv.messages[i], conv.messages[i + 1]];
-          restored.push({
-            id: nextId.current++,
-            question: q.content,
-            answer: a.content,
-            citations: a.citations,
-            status: "done",
-            waitText: "",
-            error: null,
-          });
-        }
-        conversationId.current = conv.id;
+        selectConversation(conv.id);
         // Only fill an empty chat: if the user already asked something, leave it alone
-        setTurns((prev) => (prev.length === 0 ? restored : prev));
+        setTurns((prev) => (prev.length === 0 ? turnsOf(conv) : prev));
       })
       .catch(() => {
         /* no history is not an error: the chat just starts empty */
@@ -137,6 +162,14 @@ export default function Chat({
 
   // Stop a running stream when the page is closed/changed
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  // Fit the input height to its text (also resets after sending and when the size mode changes)
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [message]);
 
   // Follow the answer while it is written, but only if the reader is at the bottom.
   // If they scrolled up to re-read something, don't yank them back down.
@@ -196,7 +229,8 @@ export default function Chat({
             );
           } else if (event.type === "done") {
             finished = true;
-            conversationId.current = event.conversation_id; // the next question continues this chat
+            selectConversation(event.conversation_id); // the next question continues this chat
+            void queryClient.invalidateQueries({ queryKey: ["conversations"] });
             patch({ citations: event.citations, status: "done" });
           } else {
             finished = true;
@@ -220,9 +254,37 @@ export default function Chat({
 
   function newChat() {
     abortRef.current?.abort();
-    conversationId.current = null; // the old chat stays saved; the next question starts a fresh one
+    selectConversation(null); // the old chat stays saved; the next question starts a fresh one
     setTurns([]);
     setMessage("");
+  }
+
+  // Open one of the saved chats from the list
+  async function openChat(id: number) {
+    if (id === conversationId.current) return;
+    abortRef.current?.abort();
+    try {
+      const conv = await fetchConversation(id);
+      selectConversation(conv.id);
+      setTurns(turnsOf(conv));
+      setMessage("");
+      setOpenError(null);
+      stickToBottom.current = true;
+    } catch (err) {
+      // e.g. the chat was deleted in another tab: refresh the list so it disappears
+      void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+      setOpenError(err instanceof Error ? err.message : "Could not open this chat");
+    }
+  }
+
+  async function removeChat(id: number) {
+    try {
+      await deleteConversation(id);
+    } catch {
+      /* already gone: the refresh below fixes the list */
+    }
+    void queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    if (id === conversationId.current) newChat(); // the chat on screen was deleted
   }
 
   async function copy(turn: Turn) {
@@ -254,6 +316,18 @@ export default function Chat({
               : `Searching only the ${videoIds.length} selected video(s).`}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={onToggleWide}
+          title={wide ? "Make the chat panel smaller" : "Make the chat panel bigger"}
+          aria-label={wide ? "Make the chat panel smaller" : "Make the chat panel bigger"}
+          className="hidden shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 lg:block"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4">
+            {wide ? <path d="M12 4l-6 6 6 6" /> : <path d="M8 4l6 6-6 6" />}
+          </svg>
+        </button>
+        <ChatHistory activeId={activeConv} onOpen={(id) => void openChat(id)} onDelete={(id) => void removeChat(id)} />
         {turns.length > 0 && (
           <button
             onClick={newChat}
@@ -263,6 +337,11 @@ export default function Chat({
           </button>
         )}
       </div>
+      {openError && (
+        <p role="alert" className="border-b border-rose-100 bg-rose-50 px-5 py-2 text-xs text-rose-700">
+          {openError}
+        </p>
+      )}
 
       <div
         ref={scrollRef}
@@ -398,12 +477,7 @@ export default function Chat({
             value={message}
             rows={1}
             disabled={!canAsk}
-            onChange={(e) => {
-              setMessage(e.target.value);
-              // Grow with the text, up to a limit
-              e.target.style.height = "auto";
-              e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`;
-            }}
+            onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
               // Enter sends, Shift+Enter adds a new line
               if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

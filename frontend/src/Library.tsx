@@ -23,6 +23,7 @@ import {
   TrashIcon,
 } from "./icons";
 import { overallPercent } from "./PipelineProgress";
+import Pager from "./Pager";
 import { usePlayer } from "./Player";
 import Thumb from "./Thumb";
 
@@ -33,6 +34,9 @@ type Group = {
   isPlaylist: boolean;
   playlistId?: number;
 };
+
+// Videos shown per page inside each group (a playlist, or the plain list)
+const PAGE_SIZE = 8;
 
 const isTerminal = (status: string) => status === "ready" || status === "failed";
 
@@ -57,6 +61,8 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
   const playlists = useQuery({ queryKey: ["playlists"], queryFn: fetchPlaylists });
 
   const [filter, setFilter] = useState("");
+  // Current page of each group, by group key. A group not in here is on page 1.
+  const [pages, setPages] = useState<Record<string, number>>({});
   const queryClient = useQueryClient();
   const remove = useMutation({
     mutationFn: deleteVideo,
@@ -160,6 +166,26 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
         : [...selected, ...ids.filter((id) => !selectedSet.has(id))],
     );
   }
+
+  // The videos of one group that belong on its current page. The page is clamped, so removing videos
+  // (or filtering) can never leave a group stuck on a page that no longer exists.
+  const lastPage = (n: number) => Math.max(1, Math.ceil(n / PAGE_SIZE));
+  const pageOf = (key: string, n: number) => Math.min(pages[key] ?? 1, lastPage(n));
+  const pageSlice = (key: string, vids: LibraryVideo[]) => {
+    const p = pageOf(key, vids.length);
+    return vids.slice((p - 1) * PAGE_SIZE, p * PAGE_SIZE);
+  };
+  const pager = (key: string, n: number) => (
+    <div className="mt-2 empty:hidden">
+      <Pager
+        page={pageOf(key, n)}
+        pageSize={PAGE_SIZE}
+        total={n}
+        onPage={(p) => setPages((prev) => ({ ...prev, [key]: p }))}
+        compact={chatActive}
+      />
+    </div>
+  );
 
   const card = "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm";
 
@@ -390,7 +416,10 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
         <input
           type="search"
           value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+          onChange={(e) => {
+            setFilter(e.target.value);
+            setPages({}); // results change: start every group from its first page
+          }}
           placeholder="Filter by title or channel…"
           className="mb-3 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none transition placeholder:text-slate-500 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
         />
@@ -404,7 +433,12 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
         <p className="py-4 text-center text-sm text-slate-500">No videos match “{filter}”.</p>
       )}
       {plainList ? (
-        <ul className="mt-4 space-y-2">{visibleGroups[0]?.videos.map((v) => renderItem(v, "all"))}</ul>
+        <div className="mt-4">
+          <ul className="space-y-2">
+            {pageSlice("all", visibleGroups[0]?.videos ?? []).map((v) => renderItem(v, "all"))}
+          </ul>
+          {pager("all", visibleGroups[0]?.videos.length ?? 0)}
+        </div>
       ) : (
         <div className="mt-4 space-y-3">
           {visibleGroups.map((g) => {
@@ -460,8 +494,11 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
                       />
                     )}
                     <ul className="space-y-2">
-                      {g.videos.map((v) => renderItem(v, g.key, g.playlistId, g.videos.length))}
+                      {pageSlice(g.key, g.videos).map((v) =>
+                        renderItem(v, g.key, g.playlistId, g.videos.length),
+                      )}
                     </ul>
+                    {pager(g.key, g.videos.length)}
                   </div>
                 )}
               </section>

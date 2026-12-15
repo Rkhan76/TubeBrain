@@ -1,8 +1,9 @@
 import json
 import logging
 from collections.abc import Iterator
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -73,12 +74,13 @@ def _load_history(db: Session, user_id: int, conversation_id: int | None) -> lis
     return [{"role": m.role, "content": m.content} for m in rows]
 
 
-# The conversation the user was in last, so a page refresh brings the chat back. null = no chat yet.
-@router.get("/conversations/latest", response_model=ConversationOut | None)
-def latest_conversation(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    conv = conversations.latest_conversation(db, user.id)
-    if conv is None:
-        return None
+class ConversationSummary(BaseModel):
+    id: int
+    title: str | None
+    updated_at: datetime
+
+
+def _conversation_out(db: Session, conv) -> dict:
     return {
         "id": conv.id,
         "messages": [
@@ -86,6 +88,73 @@ def latest_conversation(db: Session = Depends(get_db), user: User = Depends(get_
             for m in conversations.messages_of(db, conv.id)
         ],
     }
+
+
+class RenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+class ConversationPage(BaseModel):
+    items: list[ConversationSummary]
+    total: int   # all matching chats, not just this page
+
+
+# One page of the user's chats (newest first), for the history list.
+# ?q= searches titles and message text. ?page=1.. and ?page_size= choose the page.
+@router.get("/conversations", response_model=ConversationPage)
+def list_conversations(
+    q: str | None = Query(None, max_length=100),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=50),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    items, total = conversations.list_conversations(
+        db, user.id, q, limit=page_size, offset=(page - 1) * page_size
+    )
+    return {"items": items, "total": total}
+
+
+@router.patch("/conversations/{conversation_id}", response_model=ConversationSummary)
+def rename_conversation(
+    conversation_id: int,
+    body: RenameRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    title = body.title.strip()
+    if not title:
+        raise HTTPException(status_code=422, detail="Title can't be empty")
+    conv = conversations.rename_conversation(db, user.id, conversation_id, title)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return conv
+
+
+# The conversation the user was in last, so a page refresh brings the chat back. null = no chat yet.
+# (Declared before /conversations/{id}, so "latest" is not read as an id.)
+@router.get("/conversations/latest", response_model=ConversationOut | None)
+def latest_conversation(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    conv = conversations.latest_conversation(db, user.id)
+    return _conversation_out(db, conv) if conv else None
+
+
+@router.get("/conversations/{conversation_id}", response_model=ConversationOut)
+def get_conversation(
+    conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    conv = conversations.get_conversation(db, user.id, conversation_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return _conversation_out(db, conv)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=204)
+def delete_conversation(
+    conversation_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)
+):
+    if not conversations.delete_conversation(db, user.id, conversation_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
 
 
 # Full answer in one go (no streaming). This is `def` (not async): embedding and LLM calls are blocking.

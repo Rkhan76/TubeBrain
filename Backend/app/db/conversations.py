@@ -52,3 +52,44 @@ def save_turn(
     ))
     db.commit()
     return conv.id
+
+
+def list_conversations(
+    db: Session, user_id: int, q: str | None = None, limit: int = 10, offset: int = 0
+) -> tuple[list[Conversation], int]:
+    """One page of the user's chats, most recently used first, plus the total number of matching chats.
+    With q: only chats whose title or any message contains it (case-insensitive)."""
+    stmt = select(Conversation).where(Conversation.user_id == user_id)
+    if q and q.strip():
+        # % and _ are wildcards in LIKE; escape them so the user's text is matched literally
+        like = "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        in_messages = (
+            select(Message.id)
+            .where(Message.conversation_id == Conversation.id, Message.content.ilike(like, escape="\\"))
+            .exists()
+        )
+        stmt = stmt.where(Conversation.title.ilike(like, escape="\\") | in_messages)
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    page = db.scalars(
+        stmt.order_by(Conversation.updated_at.desc(), Conversation.id.desc()).limit(limit).offset(offset)
+    )
+    return list(page), total
+
+
+def rename_conversation(db: Session, user_id: int, conversation_id: int, title: str) -> Conversation | None:
+    conv = get_conversation(db, user_id, conversation_id)
+    if conv is None:
+        return None
+    conv.title = title
+    db.commit()   # updated_at moves too (onupdate), so a renamed chat counts as recently used
+    return conv
+
+
+def delete_conversation(db: Session, user_id: int, conversation_id: int) -> bool:
+    """Deletes the chat and its messages (ON DELETE CASCADE). False if it is not this user's."""
+    conv = get_conversation(db, user_id, conversation_id)
+    if conv is None:
+        return False
+    db.delete(conv)
+    db.commit()
+    return True

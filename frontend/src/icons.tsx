@@ -113,3 +113,16 @@ export const CheckAllIcon = ({ className = "h-3.5 w-3.5" }: P) => (
     <path d="M20 6 9 17l-5-5" />
   </svg>
 );
+
+export const PencilIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  </svg>
+);
+
+export const SearchIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m21 21-4.3-4.3" />
+  </svg>
+);

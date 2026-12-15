@@ -71,6 +71,14 @@ function Dashboard() {
   const [selected, setSelected] = useState<number[]>([]);
   // A conversation is going on: chat gets 3/4 of the width, the library shrinks to a 1/4 sidebar
   const [chatActive, setChatActive] = useState(false);
+  // Chat panel size: bigger (grows once a chat starts) or smaller (stays at the normal size). Remembered.
+  const [chatWide, setChatWide] = useState(() => localStorage.getItem("chatWide") !== "0");
+  function toggleChatWide() {
+    setChatWide((w) => {
+      localStorage.setItem("chatWide", w ? "0" : "1");
+      return !w;
+    });
+  }
   const [citedIds, setCitedIds] = useState<number[]>([]);
   const queryClient = useQueryClient();
   // 0..100 while a file is being sent to the server, null otherwise
@@ -238,7 +246,7 @@ function Dashboard() {
         {/* Workspace. Chat starts at 40% and grows to 75% once a conversation begins. */}
         <div
           className={`grid flex-1 gap-6 transition-[grid-template-columns] duration-300 ease-out lg:min-h-0 ${
-            chatActive ? "lg:grid-cols-[1fr_3fr]" : "lg:grid-cols-[2fr_3fr]"
+            chatActive && chatWide ? "lg:grid-cols-[1fr_3fr]" : "lg:grid-cols-[2fr_3fr]"
           }`}
         >
           <div className={`min-w-0 space-y-6 ${hasVideos ? "lg:min-h-0 lg:overflow-y-auto lg:pr-1" : ""}`}>
@@ -273,7 +281,7 @@ function Dashboard() {
           </div>
 
           <div className="min-w-0 lg:min-h-0">
-            <Chat videoIds={selected} onActiveChange={setChatActive} onCitedChange={setCitedIds} />
+            <Chat videoIds={selected} onActiveChange={setChatActive} wide={chatWide} onToggleWide={toggleChatWide} onCitedChange={setCitedIds} />
           </div>
         </div>
       </main>

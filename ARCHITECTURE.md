@@ -244,6 +244,12 @@ flowchart TD
     R["Page refresh"] --> S["GET /conversations/latest"]
     S --> T["Aakhri chat ke messages wapas UI me"]
     U["New chat button"] --> V["conversation_id null, purani DB me safe"]
+    W["Chats dropdown"] --> X["GET /conversations: sab chats, naye pehle"]
+    X --> Y["Click: GET /conversations/id, us chat ke messages UI me"]
+    X --> Z["Trash: DELETE /conversations/id, messages cascade se delete"]
+    X --> P1["Pagination: ?page= aur ?page_size=, response me items + total, 8 chats per page"]
+    X --> S1["Search box: ?q= title aur message text dono me, 250ms ruk ke"]
+    X --> R1["Pencil: PATCH /conversations/id, naya title"]
 ```
 
 ### Future: chat ko retrieval source banana
@@ -270,7 +276,8 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["Library load"] --> B["GET /videos<br/>sirf is user ke user_videos"]
+    A["Library load"] --> B["GET /videos<br/>sirf is user ke user_videos, poori list (sirf metadata)"]
+    B --> B1["Screen par pagination: har group (playlist) me 8 videos per page<br/>grouping, select all aur filter poori list par chalte hain"]
     A --> C["GET /playlists"]
     D["Processing ho rahi video"] --> E["GET /videos/status<br/>har 1.5 sec polling<br/>jab tak ready ya failed"]
 
@@ -373,7 +380,7 @@ erDiagram
 ## Abhi nahi bana (future)
 
 - Chat ko retrieval source banana (section 7 ka future diagram).
-- Conversation list / sidebar, lambi chats ke liye summary.
+- Lambi chats ke liye summary.
 - Reranker (fusion ke baad), aur agent loop (ek LLM call ki jagah).
 - Redis worker (abhi background tasks FastAPI ke andar chalte hain).
 - Alembic migrations (abhi `create_all` aur `ALTER ... IF NOT EXISTS`).

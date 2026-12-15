@@ -196,6 +196,42 @@ export async function fetchLatestConversation(): Promise<Conversation | null> {
   return res.json();
 }
 
+// Matches ConversationSummary in backend/app/api/chat.py
+export type ConversationSummary = { id: number; title: string | null; updated_at: string };
+
+// Matches ConversationPage in backend/app/api/chat.py. total = all matching chats, not just this page.
+export type ConversationPage = { items: ConversationSummary[]; total: number };
+
+// q: search in titles and message text (empty = all chats). page starts at 1.
+export async function fetchConversations(q: string, page: number, pageSize: number): Promise<ConversationPage> {
+  const params = new URLSearchParams({ page: String(page), page_size: String(pageSize) });
+  if (q) params.set("q", q);
+  const res = await authFetch(`/api/conversations?${params}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function renameConversation(id: number, title: string): Promise<ConversationSummary> {
+  const res = await authFetch(`/api/conversations/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function fetchConversation(id: number): Promise<Conversation> {
+  const res = await authFetch(`/api/conversations/${id}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function deleteConversation(id: number): Promise<void> {
+  const res = await authFetch(`/api/conversations/${id}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(await errorMessage(res));
+}
+
 // If videoIds is empty, use all ready videos; otherwise only the selected videos.
 // conversationId: null = start a new conversation.
 export async function chat(args: {
