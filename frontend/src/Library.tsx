@@ -15,13 +15,18 @@ import {
 import { formatDuration } from "./format";
 import {
   CheckAllIcon,
+  CheckIcon,
   ChevronIcon,
   CloseIcon,
   CollapseAllIcon,
   ExpandAllIcon,
+  FolderIcon,
+  PencilIcon,
   PlayIcon,
+  SearchIcon,
   TrashIcon,
 } from "./icons";
+import Menu from "./Menu";
 import { overallPercent } from "./PipelineProgress";
 import Pager from "./Pager";
 import { usePlayer } from "./Player";
@@ -41,7 +46,6 @@ const PAGE_SIZE = 8;
 const isTerminal = (status: string) => status === "ready" || status === "failed";
 
 type Props = {
-  addLink: ReactNode; // the "paste a link" box, shown at the top of the card (null on the welcome screen)
   selected: number[]; // selected video ids
   onChange: (ids: number[]) => void;
   chatActive: boolean; // a conversation is going on: show which videos it is about
@@ -50,7 +54,7 @@ type Props = {
 
 // The videos and playlists the user has added. They pick here which videos to ask questions about.
 // If nothing is selected, search runs over ALL of their ready videos.
-export default function Library({ addLink, selected, onChange, chatActive, citedIds }: Props) {
+export default function Library({ selected, onChange, chatActive, citedIds }: Props) {
   const videos = useQuery({
     queryKey: ["videos"],
     queryFn: fetchVideos,
@@ -187,17 +191,16 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
     </div>
   );
 
-  const card = "rounded-2xl border border-slate-200 bg-white p-5 shadow-sm";
+  const pad = "px-4";
 
   if (videos.isLoading)
     return (
-      <section className={card} aria-busy="true">
-        {addLink && <div className="mb-4">{addLink}</div>}
-        <div className="h-4 w-28 animate-pulse rounded bg-slate-200" />
-        <div className="mt-4 space-y-2">
-          {[0, 1, 2].map((i) => (
-            <div key={i} className="flex gap-3 rounded-xl border border-slate-100 p-2">
-              <div className="h-12 w-20 animate-pulse rounded-lg bg-slate-200" />
+      <div className={`${pad} py-3`} aria-busy="true">
+        <div className="h-4 w-24 animate-pulse rounded bg-slate-200" />
+        <div className="mt-4 space-y-3">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="flex gap-3">
+              <div className="h-11 w-[4.75rem] animate-pulse rounded-lg bg-slate-200" />
               <div className="flex-1 space-y-2 py-1">
                 <div className="h-3 w-3/4 animate-pulse rounded bg-slate-200" />
                 <div className="h-3 w-1/2 animate-pulse rounded bg-slate-100" />
@@ -205,24 +208,18 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
             </div>
           ))}
         </div>
-      </section>
+      </div>
     );
   if (videos.isError)
     return (
-      <section className={card}>
-        {addLink && <div className="mb-4">{addLink}</div>}
-        <p className="text-sm text-rose-600">Couldn’t load your library: {videos.error.message}</p>
-      </section>
+      <p className={`${pad} py-3 text-sm text-rose-600`}>Couldn’t load your library: {videos.error.message}</p>
     );
   if (allVideos.length === 0)
     return (
-      <section className={`${card} text-center`}>
-        {addLink && <div className="mb-4 text-left">{addLink}</div>}
-        <h2 className="text-base font-semibold text-slate-900">Your library is empty</h2>
-        <p className="mt-1 text-sm text-slate-500">
-          Add a YouTube video or playlist above to get started.
-        </p>
-      </section>
+      <div className={`${pad} py-10 text-center`}>
+        <h2 className="text-sm font-semibold text-slate-900">Your library is empty</h2>
+        <p className="mt-1 text-xs text-slate-500">Add a YouTube video or playlist above to get started.</p>
+      </div>
     );
 
   const removeError = [remove, create, addTo, rename, removePlaylist, takeOut, takeOutMany].find((m) => m.isError)
@@ -267,9 +264,8 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
       key={`${groupKey}-${v.id}`}
       video={v}
       checked={selectedSet.has(v.id)}
-      inChat={chatActive && inScope(v.id)}
+      inChat={chatActive && selected.length > 0 && inScope(v.id)}
       cited={chatActive && citedSet.has(v.id)}
-      compact={chatActive}
       onToggle={() => toggleVideo(v.id)}
       confirming={confirmId === v.id}
       onAskDelete={() => setConfirmId(v.id)}
@@ -287,58 +283,169 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
     />
   );
 
+  const scopeText = selected.length === 0 ? "Questions search all ready videos" : `Questions search ${selected.length} selected`;
+
   return (
-    <section className={card}>
-      {addLink && <div className="mb-5 border-b border-slate-100 pb-5">{addLink}</div>}
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900">
-            Your library{" "}
-            <span className="ml-1 rounded-full bg-slate-100 px-2 py-0.5 align-middle text-xs font-medium text-slate-500">
+    <div className="pb-4">
+      {/* Header stays visible while the list scrolls */}
+      <div className={`sticky top-0 z-10 border-y border-slate-200/70 bg-slate-50/95 py-2.5 backdrop-blur ${pad}`}>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+            Library
+            <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[11px] font-medium text-slate-600">
               {allVideos.length}
             </span>
           </h2>
-          <p className="text-xs text-slate-500">
-            {chatActive
-              ? selected.length === 0
-                ? "Chatting with all ready videos"
-                : `Chatting with ${selected.length} selected video(s)`
-              : selected.length === 0
-                ? "Nothing selected: questions search all ready videos"
-                : `${selected.length} selected: questions search only these`}
-          </p>
-        </div>
-        {/* Small toolbar: icon + label (icon only in the narrow sidebar) */}
-        <div className="flex shrink-0 items-center gap-0.5 rounded-xl border border-slate-200 bg-slate-50 p-0.5">
-          {!plainList && (
+          <div className="flex items-center">
+            {!plainList && (
+              <ToolButton
+                label={allCollapsed ? "Expand all" : "Collapse all"}
+                icon={allCollapsed ? <ExpandAllIcon /> : <CollapseAllIcon />}
+                onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.key)))}
+              />
+            )}
+            <ToolButton label="Select all videos" icon={<CheckAllIcon />} onClick={() => onChange([...readyIds])} />
             <ToolButton
-              label={allCollapsed ? "Expand all" : "Collapse all"}
-              icon={allCollapsed ? <ExpandAllIcon /> : <CollapseAllIcon />}
-              iconOnly={chatActive}
-              onClick={() =>
-                setCollapsed(allCollapsed ? new Set() : new Set(groups.map((g) => g.key)))
-              }
+              label="Clear selection"
+              icon={<CloseIcon className="h-3.5 w-3.5" />}
+              disabled={selected.length === 0}
+              onClick={() => onChange([])}
             />
-          )}
-          <ToolButton
-            label="Select all"
-            icon={<CheckAllIcon />}
-            iconOnly={chatActive}
-            accent
-            onClick={() => onChange([...readyIds])}
-          />
-          <ToolButton
-            label="Clear"
-            icon={<CloseIcon className="h-3.5 w-3.5" />}
-            iconOnly={chatActive}
-            disabled={selected.length === 0}
-            onClick={() => onChange([])}
-          />
+          </div>
         </div>
+        <p className="mt-0.5 text-[11px] text-slate-500">{scopeText}</p>
+        {allVideos.length > 4 && (
+          <div className="relative mt-2">
+            <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => {
+                setFilter(e.target.value);
+                setPages({}); // results change: start every group from its first page
+              }}
+              placeholder="Filter videos…"
+              aria-label="Filter videos"
+              className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-3 text-sm outline-none transition placeholder:text-slate-500 focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10"
+            />
+          </div>
+        )}
       </div>
 
+      {removeError && (
+        <p className="mx-4 mt-3 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">{removeError}</p>
+      )}
+      {visibleGroups.length === 0 && (
+        <p className="py-6 text-center text-sm text-slate-500">No videos match “{filter}”.</p>
+      )}
+
+      {plainList ? (
+        <div className="mt-2 px-2">
+          <ul className="space-y-0.5">
+            {pageSlice("all", visibleGroups[0]?.videos ?? []).map((v) => renderItem(v, "all"))}
+          </ul>
+          {pager("all", visibleGroups[0]?.videos.length ?? 0)}
+        </div>
+      ) : (
+        <div className="mt-1">
+          {visibleGroups.map((g) => {
+            const readyInGroup = g.videos.filter((v) => v.status === "ready").map((v) => v.id);
+            const nSelected = readyInGroup.filter((id) => selectedSet.has(id)).length;
+            const open = q !== "" || !collapsed.has(g.key); // while filtering, keep groups open
+            const isRenaming = g.playlistId !== undefined && renaming?.id === g.playlistId;
+            return (
+              <section key={g.key} className="mt-2">
+                <div className="flex items-center gap-1.5 px-4 py-1.5">
+                  <input
+                    type="checkbox"
+                    aria-label={`Select all ready videos in ${g.title}`}
+                    checked={readyInGroup.length > 0 && nSelected === readyInGroup.length}
+                    ref={(el) => {
+                      if (el) el.indeterminate = nSelected > 0 && nSelected < readyInGroup.length;
+                    }}
+                    onChange={() => toggleGroup(readyInGroup)}
+                    disabled={readyInGroup.length === 0}
+                    className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                  />
+                  {isRenaming ? (
+                    <form
+                      className="flex min-w-0 flex-1 gap-1.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (renaming!.value.trim())
+                          rename.mutate({ id: g.playlistId!, title: renaming!.value.trim() });
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        value={renaming!.value}
+                        onChange={(e) => setRenaming({ id: g.playlistId!, value: e.target.value })}
+                        onKeyDown={(e) => e.key === "Escape" && setRenaming(null)}
+                        maxLength={100}
+                        aria-label={`New name for ${g.title}`}
+                        className="min-w-0 flex-1 rounded-md border border-indigo-400 bg-white px-2 py-0.5 text-sm outline-none ring-4 ring-indigo-500/10"
+                      />
+                      <button type="submit" className="text-xs font-semibold text-indigo-600 hover:underline">Save</button>
+                      <button type="button" onClick={() => setRenaming(null)} className="text-xs text-slate-500 hover:underline">Cancel</button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => toggleCollapsed(g.key)}
+                      aria-expanded={open}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md text-left"
+                    >
+                      <ChevronIcon className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition ${open ? "rotate-90" : ""}`} />
+                      {g.isPlaylist && <FolderIcon className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
+                      <span className="truncate text-[13px] font-semibold text-slate-800">{g.title}</span>
+                      <span className="shrink-0 text-[11px] font-medium text-slate-500">
+                        {readyInGroup.length === g.videos.length ? g.videos.length : `${readyInGroup.length}/${g.videos.length}`}
+                      </span>
+                    </button>
+                  )}
+                  {g.playlistId !== undefined && !isRenaming && (
+                    <Menu
+                      label="Playlist actions"
+                      items={[
+                        {
+                          label: "Rename playlist",
+                          icon: <PencilIcon className="h-3.5 w-3.5" />,
+                          onClick: () => setRenaming({ id: g.playlistId!, value: g.title }),
+                        },
+                        {
+                          label: "Delete playlist",
+                          icon: <TrashIcon className="h-3.5 w-3.5" />,
+                          danger: true,
+                          onClick: () => setConfirmPlaylist(g.playlistId!),
+                        },
+                      ]}
+                    />
+                  )}
+                </div>
+                {confirmPlaylist === g.playlistId && g.playlistId !== undefined && (
+                  <div className="mx-4 mb-1 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                    <span>Delete this playlist? The videos stay in your library.</span>
+                    <button onClick={() => removePlaylist.mutate(g.playlistId!)} className="font-semibold hover:underline">Delete</button>
+                    <button onClick={() => setConfirmPlaylist(null)} className="text-slate-600 hover:underline">Cancel</button>
+                  </div>
+                )}
+                {open && (
+                  <div className="px-2">
+                    <ul className="space-y-0.5">
+                      {pageSlice(g.key, g.videos).map((v) => renderItem(v, g.key, g.playlistId, g.videos.length))}
+                    </ul>
+                    {pager(g.key, g.videos.length)}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Actions for the videos ticked above: floats at the bottom of the sidebar while something is selected */}
       {selected.length > 0 && (
-        <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/60 p-3">
+        <div className="sticky bottom-3 z-10 mx-3 mt-4 rounded-2xl border border-indigo-200 bg-white p-3 shadow-xl shadow-indigo-900/10">
           {naming ? (
             <form
               className="flex gap-2"
@@ -363,20 +470,16 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
               >
                 {create.isPending ? "Saving…" : "Save"}
               </button>
-              <button
-                type="button"
-                onClick={() => setNaming(false)}
-                className="rounded-lg px-2 py-1.5 text-sm text-slate-600 hover:underline"
-              >
+              <button type="button" onClick={() => setNaming(false)} className="px-1 text-sm text-slate-600 hover:underline">
                 Cancel
               </button>
             </form>
           ) : (
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
-              <span className="font-medium text-slate-800">{selected.length} selected</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-2 text-sm">
+              <span className="font-semibold text-slate-900">{selected.length} selected</span>
               <button
                 onClick={() => setNaming(true)}
-                className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700"
+                className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-semibold text-white hover:bg-indigo-700"
               >
                 Save as playlist
               </button>
@@ -412,101 +515,7 @@ export default function Library({ addLink, selected, onChange, chatActive, cited
           )}
         </div>
       )}
-      {allVideos.length > 4 && (
-        <input
-          type="search"
-          value={filter}
-          onChange={(e) => {
-            setFilter(e.target.value);
-            setPages({}); // results change: start every group from its first page
-          }}
-          placeholder="Filter by title or channel…"
-          className="mb-3 w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm outline-none transition placeholder:text-slate-500 focus:border-indigo-400 focus:bg-white focus:ring-4 focus:ring-indigo-500/10"
-        />
-      )}
-      {removeError && (
-        <p className="mb-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-xs text-rose-700">
-          {removeError}
-        </p>
-      )}
-      {visibleGroups.length === 0 && (
-        <p className="py-4 text-center text-sm text-slate-500">No videos match “{filter}”.</p>
-      )}
-      {plainList ? (
-        <div className="mt-4">
-          <ul className="space-y-2">
-            {pageSlice("all", visibleGroups[0]?.videos ?? []).map((v) => renderItem(v, "all"))}
-          </ul>
-          {pager("all", visibleGroups[0]?.videos.length ?? 0)}
-        </div>
-      ) : (
-        <div className="mt-4 space-y-3">
-          {visibleGroups.map((g) => {
-            const readyInGroup = g.videos.filter((v) => v.status === "ready").map((v) => v.id);
-            const nSelected = readyInGroup.filter((id) => selectedSet.has(id)).length;
-            const open = q !== "" || !collapsed.has(g.key); // while filtering, keep groups open
-            return (
-              <section key={g.key} className="rounded-xl border border-slate-200 bg-slate-50/60">
-                <div className="flex items-center gap-2 px-3 py-2">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select all ready videos in ${g.title}`}
-                    checked={readyInGroup.length > 0 && nSelected === readyInGroup.length}
-                    ref={(el) => {
-                      if (el) el.indeterminate = nSelected > 0 && nSelected < readyInGroup.length;
-                    }}
-                    onChange={() => toggleGroup(readyInGroup)}
-                    disabled={readyInGroup.length === 0}
-                    className="h-4 w-4 shrink-0 accent-indigo-600"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => toggleCollapsed(g.key)}
-                    aria-expanded={open}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  >
-                    <ChevronIcon className={`h-4 w-4 shrink-0 text-slate-500 transition ${open ? "rotate-90" : ""}`} />
-                    <span className="truncate text-sm font-semibold text-slate-900">{g.title}</span>
-                    <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200">
-                      {g.isPlaylist ? "Playlist · " : ""}
-                      {readyInGroup.length}/{g.videos.length} ready
-                    </span>
-                  </button>
-                </div>
-                {open && (
-                  <div className="border-t border-slate-200 p-2">
-                    {g.playlistId !== undefined && (
-                      <PlaylistTools
-                        id={g.playlistId}
-                        title={g.title}
-                        renaming={renaming?.id === g.playlistId ? renaming.value : null}
-                        onStartRename={() => setRenaming({ id: g.playlistId!, value: g.title })}
-                        onRenameChange={(value) => setRenaming({ id: g.playlistId!, value })}
-                        onRenameSave={() =>
-                          renaming?.value.trim() &&
-                          rename.mutate({ id: g.playlistId!, title: renaming.value.trim() })
-                        }
-                        onRenameCancel={() => setRenaming(null)}
-                        confirming={confirmPlaylist === g.playlistId}
-                        onAskDelete={() => setConfirmPlaylist(g.playlistId!)}
-                        onCancelDelete={() => setConfirmPlaylist(null)}
-                        onDelete={() => removePlaylist.mutate(g.playlistId!)}
-                      />
-                    )}
-                    <ul className="space-y-2">
-                      {pageSlice(g.key, g.videos).map((v) =>
-                        renderItem(v, g.key, g.playlistId, g.videos.length),
-                      )}
-                    </ul>
-                    {pager(g.key, g.videos.length)}
-                  </div>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -521,7 +530,6 @@ function VideoItem({
   checked,
   inChat,
   cited,
-  compact,
   onToggle,
   confirming,
   onAskDelete,
@@ -534,7 +542,6 @@ function VideoItem({
   checked: boolean;
   inChat: boolean; // the chat is searching this video
   cited: boolean; // the latest answer used this video
-  compact: boolean; // narrow sidebar mode
   onToggle: () => void;
   confirming: boolean;
   onAskDelete: () => void;
@@ -545,215 +552,126 @@ function VideoItem({
 }) {
   const ready = video.status === "ready";
   const { playOnClick } = usePlayer();
+  const watch = (e: React.MouseEvent) => {
+    e.preventDefault(); // inside the <label>: don't toggle the checkbox
+    e.stopPropagation();
+    playOnClick({
+      youtubeId: video.youtube_video_id ?? undefined,
+      mediaUrl: video.source === "upload" ? (video.media_url ?? undefined) : undefined,
+      title: video.title,
+    })(e as React.MouseEvent<HTMLAnchorElement>);
+  };
+  const href = video.source === "upload" ? (video.media_url ?? "#") : `https://youtu.be/${video.youtube_video_id}`;
+
   return (
     <li>
       <label
-        className={`flex gap-3 rounded-xl border p-2 transition ${compact ? "items-start" : "items-center"} ${
-          ready ? "cursor-pointer hover:border-indigo-300" : "opacity-80"
-        } ${inChat ? "bg-indigo-50/60" : ready ? "bg-white" : "bg-slate-50"} ${
-          checked ? "border-indigo-500 ring-1 ring-indigo-500" : inChat ? "border-indigo-200" : "border-slate-200"
-        }`}
+        className={`group flex items-center gap-2.5 rounded-xl px-2 py-1.5 transition ${
+          ready ? "cursor-pointer" : "opacity-80"
+        } ${checked ? "bg-indigo-50 ring-1 ring-indigo-300" : "hover:bg-slate-100/80"}`}
       >
         <input
           type="checkbox"
           checked={checked}
           onChange={onToggle}
           disabled={!ready}
-          className={`h-4 w-4 shrink-0 accent-indigo-600 ${compact ? "mt-1" : ""}`}
+          aria-label={`Select ${video.title ?? "video"}`}
+          className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
         />
-        <Thumb
-          youtubeId={video.youtube_video_id}
-          url={video.thumbnail_url}
-          className={compact ? "h-10 w-[4.5rem]" : "h-12 w-20"}
-        />
+        <div className="relative shrink-0">
+          <Thumb youtubeId={video.youtube_video_id} url={video.thumbnail_url} className="h-11 w-[4.75rem]" />
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+            onClick={watch}
+            aria-label={`Watch ${video.title ?? "video"}`}
+            title="Watch"
+            className="absolute inset-0 flex items-center justify-center rounded-lg bg-slate-900/45 text-white opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            <PlayIcon className="h-4 w-4" />
+          </a>
+          {video.duration_sec ? (
+            <span className="pointer-events-none absolute bottom-0.5 right-0.5 rounded bg-slate-900/75 px-1 text-[10px] font-medium leading-4 text-white group-hover:opacity-0">
+              {formatDuration(video.duration_sec)}
+            </span>
+          ) : null}
+        </div>
         <div className="min-w-0 flex-1">
-          <p className={`text-sm font-medium text-slate-900 ${compact ? "line-clamp-2" : "truncate"}`}>
+          <p className="line-clamp-2 text-[13px] font-medium leading-snug text-slate-900">
             {video.title ?? video.youtube_video_id ?? "Untitled video"}
           </p>
-          <p className="truncate text-xs text-slate-500">
-            {video.channel ?? "Unknown channel"} · {formatDuration(video.duration_sec)}
+          <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-slate-500">
+            <span className="truncate">{video.channel ?? "Unknown channel"}</span>
+            {inChat && (
+              <span className="inline-flex shrink-0 items-center gap-1 font-medium text-indigo-600" title="The chat is searching this video">
+                <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" /> In chat
+              </span>
+            )}
+            {cited && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 font-medium text-emerald-600" title="The latest answer used this video">
+                <CheckIcon className="h-3 w-3" /> Used
+              </span>
+            )}
           </p>
-          {(inChat || cited) && (
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {inChat && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white">
-                  <span className="h-1.5 w-1.5 rounded-full bg-white/80" /> In this chat
-                </span>
-              )}
-              {cited && (
-                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                  Used in answer
-                </span>
-              )}
-            </div>
-          )}
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            {!ready && (
-              <span
-                className={`rounded-full px-2 py-0.5 font-medium ${
-                  video.status === "failed"
-                    ? "bg-rose-100 text-rose-700"
-                    : "bg-amber-100 text-amber-700"
-                }`}
-              >
-                {statusLabel(video)}
-              </span>
-            )}
-            <a
-              href={video.source === "upload" ? (video.media_url ?? "#") : `https://youtu.be/${video.youtube_video_id}`}
-              target="_blank"
-              rel="noreferrer"
-              onClick={(e) => {
-                e.preventDefault(); // inside the <label>: don't toggle the checkbox
-                playOnClick({
-                  youtubeId: video.youtube_video_id ?? undefined,
-                  mediaUrl: video.source === "upload" ? (video.media_url ?? undefined) : undefined,
-                  title: video.title,
-                })(e);
-              }}
-              className="inline-flex items-center gap-1 text-indigo-600 hover:underline"
+          {!ready && (
+            <span
+              className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                video.status === "failed" ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-700"
+              }`}
             >
-              <PlayIcon /> Watch
-            </a>
-            {onTakeOut && (
+              {statusLabel(video)}
+            </span>
+          )}
+          {confirming && (
+            <span className="mt-1 flex items-center gap-2 text-xs">
+              <span className="text-slate-600">Remove from library?</span>
               <button
                 type="button"
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  onTakeOut();
+                  onDelete();
                 }}
-                title="Take this video out of the playlist. It stays in your library under “Other videos”."
-                className="rounded-md border border-slate-300 bg-white px-2 py-0.5 font-medium text-slate-700 hover:border-indigo-400 hover:text-indigo-600"
+                className="font-semibold text-rose-600 hover:underline"
               >
-                Move out of playlist
+                Yes
               </button>
-            )}
-            {confirming ? (
-              <span className="inline-flex items-center gap-2">
-                <span className="text-slate-600">Remove?</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onDelete();
-                  }}
-                  className="font-semibold text-rose-600 hover:underline"
-                >
-                  Yes
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onCancelDelete();
-                  }}
-                  className="text-slate-600 hover:underline"
-                >
-                  Cancel
-                </button>
-              </span>
-            ) : (
               <button
                 type="button"
                 onClick={(e) => {
-                  // The button sits inside the <label>: don't let the click toggle the checkbox
                   e.preventDefault();
                   e.stopPropagation();
-                  onAskDelete();
+                  onCancelDelete();
                 }}
-                disabled={deleting}
-                title="Remove from my library (also from all playlists)"
-                className="inline-flex items-center gap-1 text-slate-600 hover:text-rose-600 disabled:opacity-50"
+                className="text-slate-600 hover:underline"
               >
-                <TrashIcon className="h-3.5 w-3.5" />
-                {deleting ? "Removing…" : onTakeOut ? "Delete" : "Remove"}
+                Cancel
               </button>
-            )}
-          </div>
+            </span>
+          )}
         </div>
+        <Menu
+          label="Video actions"
+          className="shrink-0 opacity-0 transition focus-within:opacity-100 group-hover:opacity-100 max-lg:opacity-100"
+          items={[
+            { label: "Watch", icon: <PlayIcon className="h-3.5 w-3.5" />, onClick: () => window.open(href, "_blank") },
+            {
+              label: "Move out of playlist",
+              icon: <FolderIcon className="h-3.5 w-3.5" />,
+              hidden: !onTakeOut,
+              onClick: () => onTakeOut?.(),
+            },
+            {
+              label: deleting ? "Removing…" : onTakeOut ? "Delete from library" : "Remove from library",
+              icon: <TrashIcon className="h-3.5 w-3.5" />,
+              danger: true,
+              onClick: onAskDelete,
+            },
+          ]}
+        />
       </label>
     </li>
-  );
-}
-
-// Rename / delete controls shown at the top of a playlist group
-function PlaylistTools({
-  title,
-  renaming,
-  onStartRename,
-  onRenameChange,
-  onRenameSave,
-  onRenameCancel,
-  confirming,
-  onAskDelete,
-  onCancelDelete,
-  onDelete,
-}: {
-  id: number;
-  title: string;
-  renaming: string | null; // the text being typed, or null when not renaming
-  onStartRename: () => void;
-  onRenameChange: (v: string) => void;
-  onRenameSave: () => void;
-  onRenameCancel: () => void;
-  confirming: boolean;
-  onAskDelete: () => void;
-  onCancelDelete: () => void;
-  onDelete: () => void;
-}) {
-  if (renaming !== null)
-    return (
-      <form
-        className="mb-2 flex gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onRenameSave();
-        }}
-      >
-        <input
-          autoFocus
-          value={renaming}
-          onChange={(e) => onRenameChange(e.target.value)}
-          maxLength={100}
-          aria-label={`New name for ${title}`}
-          className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1 text-sm outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10"
-        />
-        <button
-          type="submit"
-          disabled={!renaming.trim()}
-          className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-        >
-          Save
-        </button>
-        <button type="button" onClick={onRenameCancel} className="text-xs text-slate-600 hover:underline">
-          Cancel
-        </button>
-      </form>
-    );
-  return (
-    <div className="mb-2 flex items-center gap-3 px-1 text-xs">
-      <button onClick={onStartRename} className="text-slate-600 hover:text-indigo-600 hover:underline">
-        Rename
-      </button>
-      {confirming ? (
-        <span className="inline-flex items-center gap-2">
-          <span className="text-slate-600">Delete playlist? Videos stay in your library.</span>
-          <button onClick={onDelete} className="font-semibold text-rose-600 hover:underline">
-            Yes
-          </button>
-          <button onClick={onCancelDelete} className="text-slate-600 hover:underline">
-            Cancel
-          </button>
-        </span>
-      ) : (
-        <button onClick={onAskDelete} className="text-slate-600 hover:text-rose-600 hover:underline">
-          Delete playlist
-        </button>
-      )}
-    </div>
   );
 }
 
@@ -761,15 +679,11 @@ function ToolButton({
   label,
   icon,
   onClick,
-  iconOnly = false,
-  accent = false,
   disabled = false,
 }: {
   label: string;
   icon: ReactNode;
   onClick: () => void;
-  iconOnly?: boolean;
-  accent?: boolean;
   disabled?: boolean;
 }) {
   return (
@@ -779,12 +693,9 @@ function ToolButton({
       disabled={disabled}
       title={label}
       aria-label={label}
-      className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition hover:bg-white hover:shadow-sm disabled:pointer-events-none disabled:opacity-40 ${
-        accent ? "text-indigo-600" : "text-slate-600 hover:text-indigo-600"
-      }`}
+      className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900 disabled:pointer-events-none disabled:opacity-35"
     >
       {icon}
-      {!iconOnly && label}
     </button>
   );
 }

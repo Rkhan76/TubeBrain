@@ -102,6 +102,24 @@ class Settings(BaseSettings):
     # Long transcripts are summarised in sections of about this many words (map), then combined (reduce)
     summary_section_words: int = 2000
 
+    # --- Admin panel, usage and logs ---
+    # Who is an admin is the `role` column of the users table (an admin can promote others in the panel).
+    # This list only creates the FIRST admin: those emails become admin when they register, or at startup
+    # if the database has no admin yet. Same login as everyone: there is no separate admin account.
+    admin_emails: str = ""
+    # Questions typed by users are private. Off: the admin sees only metadata (tools, tokens, time).
+    admin_show_questions: bool = False
+    # Price per 1 million tokens, only used for the cost ESTIMATE in the admin panel (0 = free tier)
+    llm_price_in_per_m: float = 0.0
+    llm_price_out_per_m: float = 0.0
+    # Request logs, error events and agent traces older than this are deleted; token usage is kept longer
+    log_retention_days: int = 30
+    usage_retention_days: int = 365
+
+    @property
+    def admin_email_set(self) -> set[str]:
+        return {e.strip().lower() for e in self.admin_emails.split(",") if e.strip()}
+
     model_config = SettingsConfigDict(env_file=".env")
 
 

@@ -126,3 +126,70 @@ export const SearchIcon = ({ className = "h-4 w-4" }: P) => (
     <path d="m21 21-4.3-4.3" />
   </svg>
 );
+
+export const MoreIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <circle cx="5" cy="12" r="1.7" />
+    <circle cx="12" cy="12" r="1.7" />
+    <circle cx="19" cy="12" r="1.7" />
+  </svg>
+);
+
+export const CopyIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <rect x="9" y="9" width="11" height="11" rx="2" />
+    <path d="M5 15V6a2 2 0 0 1 2-2h9" />
+  </svg>
+);
+
+export const CheckIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <path d="M20 6 9 17l-5-5" />
+  </svg>
+);
+
+export const PlusIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <path d="M12 5v14M5 12h14" />
+  </svg>
+);
+
+export const SidebarIcon = ({ className = "h-5 w-5" }: P) => (
+  <svg {...base} className={className}>
+    <rect x="3" y="4" width="18" height="16" rx="3" />
+    <path d="M9 4v16" />
+  </svg>
+);
+
+export const StopIcon = ({ className = "h-3.5 w-3.5" }: P) => (
+  <svg viewBox="0 0 24 24" fill="currentColor" className={className}>
+    <rect x="6" y="6" width="12" height="12" rx="2.5" />
+  </svg>
+);
+
+export const ArrowUpIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} strokeWidth={2.2} className={className}>
+    <path d="M12 19V5M5 12l7-7 7 7" />
+  </svg>
+);
+
+export const FolderIcon = ({ className = "h-4 w-4" }: P) => (
+  <svg {...base} className={className}>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  </svg>
+);
+
+// Chevrons pointing outwards/inwards, used by the "make the sidebar wider/narrower" button
+export const ChevronsRightIcon = ({ className = "h-3.5 w-3.5" }: P) => (
+  <svg {...base} className={className}>
+    <path d="m6 17 5-5-5-5" />
+    <path d="m13 17 5-5-5-5" />
+  </svg>
+);
+
+export const ChevronsLeftIcon = ({ className = "h-3.5 w-3.5" }: P) => (
+  <svg {...base} className={className}>
+    <path d="m18 17-5-5 5-5" />
+    <path d="m11 17-5-5 5-5" />
+  </svg>
+);

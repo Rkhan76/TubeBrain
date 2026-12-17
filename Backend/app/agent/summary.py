@@ -72,7 +72,9 @@ def _sections(chunks: list[Chunk]) -> list[list[Chunk]]:
     return [g for g in groups if g]
 
 
-def _summarise_section(title: str, part: list[Chunk], i: int, total: int, language: str) -> dict:
+def _summarise_section(
+    title: str, part: list[Chunk], i: int, total: int, language: str, meta: dict | None = None
+) -> dict:
     start, end = part[0].start_sec, part[-1].end_sec
     text = llm_text(
         [
@@ -86,6 +88,7 @@ def _summarise_section(title: str, part: list[Chunk], i: int, total: int, langua
             },
         ],
         max_tokens=settings.task_llm_max_tokens,
+        meta=meta,
     )
     section_title, points = f"Part {i}", []
     for line in text.splitlines():
@@ -117,11 +120,12 @@ def get_or_build(video_id: int, language: str, handle: TaskHandle | None = None)
         title = video.title or "Untitled"
         parts = _sections(chunks)
 
+        meta = handle.meta if handle else None
         # MAP, in parallel
         if handle:
             handle.progress(f"Summarising {title[:60]}: {len(parts)} part(s)")
         futures = [
-            _section_pool.submit(_summarise_section, title, part, i, len(parts), language)
+            _section_pool.submit(_summarise_section, title, part, i, len(parts), language, meta)
             for i, part in enumerate(parts, start=1)
         ]
         sections = []
@@ -143,6 +147,7 @@ def get_or_build(video_id: int, language: str, handle: TaskHandle | None = None)
                 },
             ],
             max_tokens=settings.task_llm_max_tokens,
+            meta=meta,
         )
 
         with SessionLocal() as db:

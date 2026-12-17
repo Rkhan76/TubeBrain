@@ -157,8 +157,10 @@ class TaskHandle:
     the time is up. Workers call one of them between steps, so a task never runs past its limit by
     more than one LLM call. Safe to call from several threads (each call uses its own DB session)."""
 
-    def __init__(self, task_id: int):
+    def __init__(self, task_id: int, meta: dict | None = None):
         self.task_id = task_id
+        # Whose LLM calls these are, for the token usage records: {"user_id", "kind", "task_id", ...}
+        self.meta = meta or {"kind": "other", "task_id": task_id}
         self.deadline = time.monotonic() + settings.task_timeout_sec
 
     def seconds_left(self) -> float:
@@ -206,8 +208,10 @@ def _run(task_id: int) -> None:
         if task is None:
             return   # cancelled while queued, or already taken
         task_type, user_id, task_input = task.type, task.user_id, dict(task.input)
+        meta = {"user_id": user_id, "kind": f"task:{task_type}", "task_id": task_id,
+                "conversation_id": task.conversation_id}
 
-    handle = TaskHandle(task_id)
+    handle = TaskHandle(task_id, meta)
     try:
         result = workers.run(task_type, user_id, task_input, handle)
         _finish(task_id, status="done", result=result)

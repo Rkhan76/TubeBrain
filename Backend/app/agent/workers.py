@@ -98,7 +98,7 @@ def run_summary(user_id: int, task_input: dict, handle: TaskHandle) -> dict:
                     f'Video "{v.title or "Untitled"}":\n{s.overview}' for v, s in zip(videos, built)
                 )},
             ],
-            max_tokens=settings.task_llm_max_tokens,
+            max_tokens=settings.task_llm_max_tokens, meta=handle.meta,
         )
         markdown = f"## Across all {len(videos)} videos\n\n{combined}\n\n---\n\n{markdown}"
     return {"markdown": markdown, "citations": citations_for(markdown, ctx.hits)}
@@ -164,7 +164,7 @@ def run_diagram(user_id: int, task_input: dict, handle: TaskHandle) -> dict:
     answer = final_text(tool_loop(
         messages, WORKER_TOOLS, ctx,
         max_steps=settings.worker_max_steps, deadline_sec=handle.seconds_left(),
-        max_tokens=settings.task_llm_max_tokens, before_step=handle.check, patient=True,
+        max_tokens=settings.task_llm_max_tokens, before_step=handle.check, patient=True, meta=handle.meta,
     ))
     code, caption = extract_mermaid(answer)
     try:
@@ -178,7 +178,7 @@ def run_diagram(user_id: int, task_input: dict, handle: TaskHandle) -> dict:
                 {"role": "user", "content": f"That diagram is not valid: {problem} "
                                             "Reply with only the corrected ```mermaid block."},
             ],
-            max_tokens=settings.task_llm_max_tokens,
+            max_tokens=settings.task_llm_max_tokens, meta=handle.meta,
         )
         code = check_mermaid(extract_mermaid(fixed)[0])   # still invalid -> ValueError -> task failed
     return {"mermaid": code, "caption": caption}
@@ -203,7 +203,7 @@ def _notes_for_video(video: Video, ctx: ToolContext, task_input: dict, handle: T
     return final_text(tool_loop(
         messages, WORKER_TOOLS, ctx,
         max_steps=settings.worker_max_steps, deadline_sec=handle.seconds_left(),
-        max_tokens=settings.task_llm_max_tokens, before_step=handle.check, patient=True,
+        max_tokens=settings.task_llm_max_tokens, before_step=handle.check, patient=True, meta=handle.meta,
     ))
 
 
@@ -232,7 +232,7 @@ def run_notes(user_id: int, task_input: dict, handle: TaskHandle) -> dict:
                     f'Notes for "{v.title or "Untitled"}":\n{n[:4000]}' for v, n in zip(videos, notes)
                 )},
             ],
-            max_tokens=settings.task_llm_max_tokens,
+            max_tokens=settings.task_llm_max_tokens, meta=handle.meta,
         )
         markdown = intro + "\n\n---\n\n" + "\n\n---\n\n".join(
             f"## {v.title or 'Untitled'}\n\n{n}" for v, n in zip(videos, notes)

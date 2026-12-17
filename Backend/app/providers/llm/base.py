@@ -4,7 +4,7 @@
 # (The embedder follows the same pattern.)
 # ---------------------------------------------------------------
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -49,11 +49,15 @@ class LLM(Protocol):
         max_tokens: int | None = None,
         retries: int | None = None,
         retry_max_wait_sec: float | None = None,
+        on_call: Callable[[dict], None] | None = None,
     ) -> Iterator[ChatEvent]:
         """One model turn with tool calling. Streams the text, then reports the tools it asked for.
         allow_tools=False forces a plain text answer (used on the agent's last step).
         max_tokens overrides the default answer length (long notes need more).
-        retries / retry_max_wait_sec override the retry policy (background work can wait longer)."""
+        retries / retry_max_wait_sec override the retry policy (background work can wait longer).
+        on_call is called once per HTTP attempt (a retry is a new attempt) with
+        {"status": "ok"|"rate_limited"|"error"|"aborted", "model", "prompt_tokens", "completion_tokens",
+         "total_tokens", "latency_ms", "error"}: this is how token usage is recorded."""
         ...
 
 

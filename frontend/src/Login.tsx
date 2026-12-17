@@ -42,7 +42,7 @@ export default function Login() {
     <div className="grid min-h-screen lg:grid-cols-2">
       {/* Brand panel */}
       <aside className="relative hidden overflow-hidden bg-[#020617] p-12 text-white lg:flex lg:flex-col lg:justify-between">
-        <div className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-rose-500/30 blur-3xl" />
+        <div className="pointer-events-none absolute -left-24 -top-24 h-96 w-96 rounded-full bg-cyan-500/30 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-32 -right-16 h-[28rem] w-[28rem] rounded-full bg-indigo-500/40 blur-3xl" />
         <div className="relative flex items-center gap-3">
           <Logo size={40} />
@@ -52,7 +52,7 @@ export default function Login() {
           <h2 className="text-4xl font-bold leading-tight tracking-tight">
             Turn YouTube into a
             <br />
-            <span className="bg-gradient-to-r from-rose-300 to-indigo-300 bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-cyan-300 to-indigo-300 bg-clip-text text-transparent">
               searchable brain.
             </span>
           </h2>

@@ -9,7 +9,7 @@ type Props = {
   onSubmit: (e: React.FormEvent) => void;
   pending: boolean;
   error: string | null;
-  // "hero": the big centred box on the welcome screen. "card": the compact one inside the library card.
+  // "hero": the big centred box on the welcome screen. "card": the compact one at the top of the sidebar.
   variant: "hero" | "card";
   onUpload: (file: File) => void; // the user picked a video file from their computer
   uploadPercent: number | null; // 0..100 while a file is being sent, null when not uploading
@@ -36,7 +36,7 @@ export default function AddLink({
         className={`flex items-center gap-2 border bg-white focus-within:border-indigo-400 focus-within:ring-4 focus-within:ring-indigo-500/10 ${
           hero
             ? "rounded-2xl border-slate-200 p-2 shadow-lg shadow-indigo-500/5"
-            : "rounded-xl border-slate-300 p-1.5"
+            : "rounded-xl border-slate-200 p-1 shadow-sm"
         }`}
       >
         <LinkIcon className={`shrink-0 text-slate-500 ${hero ? "ml-2 h-5 w-5" : "ml-1.5 h-4 w-4"}`} />
@@ -44,10 +44,10 @@ export default function AddLink({
           type="url"
           value={url}
           onChange={(e) => onChange(e.target.value)}
-          placeholder={hero ? "Paste a YouTube video or playlist link…" : "Paste a YouTube link…"}
+          placeholder={hero ? "Paste a YouTube video or playlist link…" : "Paste a YouTube link"}
           aria-label="YouTube video or playlist link"
           className={`min-w-0 flex-1 bg-transparent px-1 outline-none placeholder:text-slate-500 ${
-            hero ? "py-2 text-sm sm:text-base" : "py-1.5 text-sm"
+            hero ? "py-2 text-sm sm:text-base" : "py-1.5 text-[13px]"
           }`}
           required
         />
@@ -57,7 +57,7 @@ export default function AddLink({
           className={`shrink-0 bg-indigo-600 font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-60 ${
             hero
               ? "rounded-xl px-5 py-2.5 text-sm shadow-md shadow-indigo-600/25"
-              : "rounded-lg px-3.5 py-1.5 text-sm"
+              : "rounded-lg px-3 py-1.5 text-[13px]"
           }`}
         >
           {pending ? "Adding…" : hero ? "Add to library" : "Add"}
@@ -88,7 +88,7 @@ export default function AddLink({
           </div>
         </div>
       ) : (
-        <p className={`mt-2.5 text-xs text-slate-500 ${hero ? "text-center" : ""}`}>
+        <p className={`text-xs text-slate-500 ${hero ? "mt-3 text-center" : "mt-2 px-1"}`}>
           or{" "}
           <button
             type="button"
@@ -96,9 +96,9 @@ export default function AddLink({
             disabled={pending}
             className="inline-flex items-center gap-1 font-medium text-indigo-600 hover:underline disabled:opacity-50"
           >
-            <UploadIcon className="h-3.5 w-3.5" /> upload your own video
+            <UploadIcon className="h-3.5 w-3.5" /> upload a file
           </button>{" "}
-          (up to {MAX_UPLOAD_MB} MB)
+          <span className="text-slate-400">· up to {MAX_UPLOAD_MB} MB</span>
         </p>
       )}
       {error && (

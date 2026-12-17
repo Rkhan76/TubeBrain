@@ -12,12 +12,14 @@
 
 import json
 import re
+import time
 from collections.abc import Iterator
 
 from app.agent.core import tool_loop
 from app.agent.language import detect_language
 from app.agent.prompts import GENERAL_MARKER, NOT_FOUND_MARKER, orchestrator_prompt
 from app.agent.tools import ORCHESTRATOR_TOOLS, ToolContext
+from app.core import telemetry
 from app.core.config import settings
 from app.providers.llm import ToolCall
 from app.retrieval.search import SearchHit
@@ -127,35 +129,72 @@ def run_agent(
     answer_parts: list[str] = []
     shown_tasks: set[int] = set()
 
-    for event in tool_loop(
-        messages, ORCHESTRATOR_TOOLS, ctx,
-        max_steps=settings.agent_max_steps, deadline_sec=settings.agent_deadline_sec,
-    ):
-        if event["kind"] == "thinking":
-            yield {"type": "status", "stage": "thinking", "step": event["step"]}
-        elif event["kind"] == "text":
-            answer_parts.append(event["text"])
-            yield {"type": "delta", "text": event["text"]}
-        elif event["kind"] == "tool":
-            yield _tool_status(event["call"])
-        elif event["kind"] == "tool_done" and event["call"].name == "start_task":
-            # Show the new task's card right away, while the answer is still being written
-            for task in ctx.started_tasks:
-                if task["id"] not in shown_tasks:
-                    shown_tasks.add(task["id"])
-                    yield {"type": "task", "task": task}
+    # The admin panel's trace of this question: tools used, steps, time, how it ended. Its token usage is the
+    # sum of the llm_usage rows that carry this run_id.
+    started = time.monotonic()
+    run_id = telemetry.start_run(user_id, conversation_id, question)
+    meta = {"user_id": user_id, "kind": "chat", "conversation_id": conversation_id, "run_id": run_id}
+    trace: list[dict] = []
+    tool_started = 0.0
+    steps = 0
+    outcome, error = "error", None
 
-    answer = "".join(answer_parts)
-    if not answer.strip():
-        # Only if the model kept asking for tools even on the last step
-        answer = GAVE_UP_ANSWER
-        yield {"type": "delta", "text": answer}
+    try:
+        for event in tool_loop(
+            messages, ORCHESTRATOR_TOOLS, ctx,
+            max_steps=settings.agent_max_steps, deadline_sec=settings.agent_deadline_sec, meta=meta,
+        ):
+            if event["kind"] == "thinking":
+                steps = event["step"]
+                yield {"type": "status", "stage": "thinking", "step": event["step"]}
+            elif event["kind"] == "text":
+                answer_parts.append(event["text"])
+                yield {"type": "delta", "text": event["text"]}
+            elif event["kind"] == "tool":
+                tool_started = time.monotonic()
+                yield _tool_status(event["call"])
+            elif event["kind"] == "tool_done":
+                call = event["call"]
+                trace.append({
+                    "name": call.name,
+                    "ms": int((time.monotonic() - tool_started) * 1000),
+                    # Arguments contain the user's own words (search queries), so only with the privacy switch on
+                    **({"args": call.arguments[:300]} if settings.admin_show_questions else {}),
+                })
+                if call.name == "start_task":
+                    # Show the new task's card right away, while the answer is still being written
+                    for task in ctx.started_tasks:
+                        if task["id"] not in shown_tasks:
+                            shown_tasks.add(task["id"])
+                            yield {"type": "task", "task": task}
 
-    yield {
-        "type": "done",
-        "citations": answer_citations(answer, ctx.hits),
-        "task_ids": list(dict.fromkeys(t["id"] for t in ctx.started_tasks)),
-    }
+        answer = "".join(answer_parts)
+        if not answer.strip():
+            # Only if the model kept asking for tools even on the last step
+            answer = GAVE_UP_ANSWER
+            outcome = "gave_up"
+            yield {"type": "delta", "text": answer}
+        else:
+            outcome = (
+                "not_found" if NOT_FOUND_MARKER in answer
+                else "general" if GENERAL_MARKER in answer
+                else "answered"
+            )
+
+        yield {
+            "type": "done",
+            "citations": answer_citations(answer, ctx.hits),
+            "task_ids": list(dict.fromkeys(t["id"] for t in ctx.started_tasks)),
+        }
+    except GeneratorExit:
+        if outcome == "error":   # still the default: the answer was not finished (tab closed, stop pressed)
+            outcome = "aborted"
+        raise
+    except Exception as e:
+        error = f"{type(e).__name__}: {e}"
+        raise
+    finally:
+        telemetry.finish_run(run_id, outcome, steps, trace, int((time.monotonic() - started) * 1000), error)
 
 
 def answer_question(

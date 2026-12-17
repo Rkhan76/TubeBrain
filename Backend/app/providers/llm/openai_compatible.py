@@ -5,7 +5,7 @@
 import json
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import httpx
 
@@ -126,19 +126,35 @@ class OpenAICompatibleLLM:
         max_tokens: int | None = None,
         retries: int | None = None,
         retry_max_wait_sec: float | None = None,
+        on_call: Callable[[dict], None] | None = None,
     ) -> Iterator[ChatEvent]:
         """_stream_chat_once with retries. A retry happens only if nothing has been yielded yet:
-        once text has reached the user, repeating the call would print the answer twice."""
+        once text has reached the user, repeating the call would print the answer twice.
+        on_call is told how every attempt went (tokens, time, status) for the usage records."""
         retries = self._retries if retries is None else retries
         max_wait = self._retry_max_wait_sec if retry_max_wait_sec is None else retry_max_wait_sec
         for attempt in range(retries + 1):
             yielded = False
+            started = time.monotonic()
+            usage: dict = {}
             try:
                 for event in self._stream_chat_once(messages, tools, allow_tools, max_tokens):
+                    if event[0] == "usage":   # for us only, the caller never sees it
+                        usage = event[1]
+                        continue
                     yielded = True
                     yield event
+                self._report(on_call, "ok", started, usage)
                 return
-            except (LLMTemporaryError, LLMRateLimited) as e:
+            except GeneratorExit:
+                # The caller stopped reading (the user closed the tab): the provider still counted the tokens
+                self._report(on_call, "aborted", started, usage)
+                raise
+            except LLMError as e:
+                if not isinstance(e, (LLMTemporaryError, LLMRateLimited)):
+                    self._report(on_call, "error", started, usage, e)
+                    raise
+                self._report(on_call, "rate_limited" if isinstance(e, LLMRateLimited) else "error", started, usage, e)
                 wait = 2.0 ** attempt   # 1s, 2s, 4s...
                 if isinstance(e, LLMRateLimited):
                     wait = e.retry_after_sec or wait
@@ -148,6 +164,29 @@ class OpenAICompatibleLLM:
                     raise
                 logger.warning("LLM call failed (%s), retry %d in %.1fs", e, attempt + 1, wait)
                 time.sleep(wait)
+
+    def _report(
+        self,
+        on_call: Callable[[dict], None] | None,
+        status: str,
+        started: float,
+        usage: dict,
+        error: Exception | None = None,
+    ) -> None:
+        if on_call is None:
+            return
+        try:
+            on_call({
+                "status": status,
+                "model": self.model_name,
+                "prompt_tokens": usage.get("prompt_tokens") or 0,
+                "completion_tokens": usage.get("completion_tokens") or 0,
+                "total_tokens": usage.get("total_tokens") or 0,
+                "latency_ms": int((time.monotonic() - started) * 1000),
+                "error": str(error) if error else None,
+            })
+        except Exception:   # a broken recorder must never break the answer
+            logger.debug("on_call failed", exc_info=True)
 
     def _stream_chat_once(
         self, messages: Messages, tools: list[dict] | None, allow_tools: bool, max_tokens: int | None = None
@@ -162,6 +201,7 @@ class OpenAICompatibleLLM:
         Text (delta.content) is yielded right away so the UI can show it live."""
         payload = self._payload(messages, max_tokens)
         payload["stream"] = True
+        payload["stream_options"] = {"include_usage": True}   # the last chunk then carries the token counts
         if tools:
             payload["tools"] = tools
             # "none" = the model must answer in text now (the agent's last step)
@@ -169,6 +209,7 @@ class OpenAICompatibleLLM:
 
         got_text = False
         calls: dict[int, dict[str, str]] = {}
+        usage: dict = {}
         try:
             with self._client.stream("POST", "/chat/completions", json=payload) as resp:
                 if resp.status_code != 200:
@@ -181,7 +222,13 @@ class OpenAICompatibleLLM:
                     data = line[5:].strip()
                     if data == "[DONE]":
                         break
-                    choices = json.loads(data).get("choices") or []
+                    chunk = json.loads(data)
+                    # OpenAI puts the counts in "usage" of the last chunk (which has no choices); Groq also
+                    # sends them under "x_groq"
+                    found = chunk.get("usage") or (chunk.get("x_groq") or {}).get("usage")
+                    if found:
+                        usage = found
+                    choices = chunk.get("choices") or []
                     if not choices:
                         continue
                     delta = choices[0].get("delta") or {}
@@ -200,6 +247,7 @@ class OpenAICompatibleLLM:
         except httpx.HTTPError as e:
             raise LLMTemporaryError(f"The AI model stream was interrupted: {e}") from e
 
+        yield ("usage", usage)   # consumed by stream_chat, before the errors below so failed calls count too
         if calls:
             yield ("tool_calls", [ToolCall(c["id"], c["name"], c["arguments"]) for _, c in sorted(calls.items())])
         elif not got_text:

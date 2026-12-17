@@ -33,7 +33,8 @@ export type VideoStatus = {
 const TOKEN_KEY = "tubebrain_token";
 const USER_KEY = "tubebrain_user";
 
-export type AuthUser = { id: number; email: string };
+// is_admin only decides whether the "Admin panel" link is shown; the server checks the role on every /admin request
+export type AuthUser = { id: number; email: string; role?: string; is_admin?: boolean };
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -91,6 +92,16 @@ async function authenticate(path: "login" | "register", email: string, password:
   const data: { access_token: string; user: AuthUser } = await res.json();
   saveSession(data.access_token, data.user);
   return data.user;
+}
+
+// The role can change after login (an admin promotes or demotes someone), so it is re-read from the server
+// when the app opens. This also fills it in for sessions saved before roles existed.
+export async function refreshUser(): Promise<AuthUser | null> {
+  const res = await authFetch("/api/auth/me");
+  if (!res.ok) return null;
+  const user: AuthUser = await res.json();
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  return user;
 }
 
 export const login = (email: string, password: string) => authenticate("login", email, password);
@@ -421,4 +432,86 @@ export function uploadVideo(file: File, onProgress: (percent: number) => void): 
     form.append("file", file);
     xhr.send(form);
   });
+}
+
+// ---------- Admin panel ----------
+// Every /api/admin route needs the admin role; the server answers 403 to anyone else.
+export type UsageNumbers = {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  audio_sec: number;
+  cost: number;
+};
+export type DayUsage = UsageNumbers & { day: string; failed_calls: number };
+export type AdminOverview = {
+  users: { total: number; new: number; admins: number };
+  videos: Record<string, number>;
+  tasks: Record<string, number>;
+  usage: { today: UsageNumbers; period: UsageNumbers; rate_limited: number; errors: number };
+  errors_24h: { events: number; server_errors: number };
+  series: DayUsage[];
+  config: Record<string, string | number | boolean>;
+};
+export type UsageGroup = UsageNumbers & { key: string };
+export type AdminUsage = {
+  days: number;
+  series: DayUsage[];
+  by_kind: UsageGroup[];
+  by_model: UsageGroup[];
+  by_status: UsageGroup[];
+  top_users: (UsageNumbers & { user_id: number | null; email: string })[];
+};
+export type Page<T> = { total: number; items: T[] };
+export type RequestLog = {
+  id: number; created_at: string; method: string; path: string; status: number;
+  duration_ms: number; user_id: number | null; email: string | null;
+};
+export type EventLog = {
+  id: number; created_at: string; level: string; source: string; message: string;
+  detail: string | null; user_id: number | null;
+};
+export type RunCall = {
+  id: number; created_at: string; model: string; status: string; prompt_tokens: number;
+  completion_tokens: number; latency_ms: number; error: string | null;
+};
+export type AgentRunRow = {
+  id: number; created_at: string; user_id: number | null; email: string | null;
+  conversation_id: number | null; question: string | null; question_chars: number;
+  tools: { name: string; ms: number; args?: string }[]; steps: number; outcome: string;
+  error: string | null; duration_ms: number | null; llm_calls: number; total_tokens: number;
+  calls?: RunCall[];
+};
+export type AdminUser = {
+  id: number; email: string; role: string; created_at: string; videos: number; chats: number;
+  tasks: number; tokens_30d: number; last_active: string | null;
+};
+export type AdminTask = {
+  id: number; user_id: number; email: string; type: string; title: string; status: string;
+  progress: string | null; error: string | null; created_at: string; finished_at: string | null;
+  seconds: number | null;
+};
+export type AdminVideo = {
+  id: number; title: string | null; source: string; youtube_video_id: string | null; status: string;
+  error_message: string | null; duration_sec: number | null; chunks: number | null; owners: number;
+  created_at: string;
+};
+
+export async function adminGet<T>(path: string, params: Record<string, string | number | undefined | null> = {}): Promise<T> {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
+  const qs = query.toString();
+  const res = await authFetch(`/api/admin${path}${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function adminSend(method: "POST" | "PATCH", path: string, body?: unknown): Promise<void> {
+  const res = await authFetch(`/api/admin${path}`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
 }

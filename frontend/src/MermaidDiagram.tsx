@@ -5,7 +5,29 @@ import { useEffect, useId, useState } from "react";
 // click/directive lines before the code ever gets here (check_mermaid in Backend/app/agent/workers.py).
 async function renderMermaid(id: string, code: string, dark: boolean): Promise<string> {
   const mermaid = (await import("mermaid")).default;
-  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: dark ? "dark" : "default" });
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: "strict",
+    theme: dark ? "dark" : "base",
+    // Diagrams use the brand teal instead of mermaid's default purple
+    themeVariables: dark
+      ? {
+          primaryColor: "#134e4a",
+          primaryBorderColor: "#2dd4bf",
+          primaryTextColor: "#ccfbf1",
+          lineColor: "#5eead4",
+          secondaryColor: "#164e63",
+          tertiaryColor: "#0f2f2d",
+        }
+      : {
+          primaryColor: "#ccfbf1",
+          primaryBorderColor: "#0d9488",
+          primaryTextColor: "#134e4a",
+          lineColor: "#0f766e",
+          secondaryColor: "#cffafe",
+          tertiaryColor: "#f0fdfa",
+        },
+  });
   const { svg } = await mermaid.render(id, code);
   return svg;
 }

@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 
 from app.agent.tools import ToolContext, run_tool, schemas_for
 from app.core.config import settings
+from app.core.telemetry import record_llm_call
 from app.providers.llm import LLMError, ToolCall, get_llm
 
 # Background LLM calls take a slot here, so they never use the whole rate limit and chat stays responsive
@@ -25,11 +26,13 @@ _background_slots = threading.BoundedSemaphore(settings.task_llm_concurrency)
 _BRACKETS = str.maketrans({"【": "[", "】": "]"})
 
 
-def _stream(messages: list[dict], patient: bool, **kwargs) -> Iterator[tuple]:
+def _stream(messages: list[dict], patient: bool, meta: dict | None = None, **kwargs) -> Iterator[tuple]:
     """get_llm().stream_chat with the right policy. Chat: the provider's default retries (short waits,
     a user is watching). Background (patient): longer retries on a rate limit instead of failing, and
-    at most TASK_LLM_CONCURRENCY such calls at once."""
+    at most TASK_LLM_CONCURRENCY such calls at once.
+    meta says whose call this is ({"user_id", "kind", "task_id", ...}); every attempt is saved to llm_usage."""
     llm = get_llm()
+    kwargs["on_call"] = lambda call: record_llm_call(meta, call)
     if not patient:
         yield from _normalise(llm.stream_chat(messages, **kwargs))
         return
@@ -57,6 +60,7 @@ def tool_loop(
     max_tokens: int | None = None,
     before_step: Callable[[], None] | None = None,
     patient: bool = False,
+    meta: dict | None = None,
 ) -> Iterator[dict]:
     """Yields:
          {"kind": "thinking", "step": 1}
@@ -84,7 +88,7 @@ def tool_loop(
         turn_text: list[str] = []
         calls: list[ToolCall] = []
         for kind, value in _stream(
-            messages, patient, tools=schemas, allow_tools=not last_step, max_tokens=max_tokens
+            messages, patient, meta, tools=schemas, allow_tools=not last_step, max_tokens=max_tokens
         ):
             if kind == "text":
                 turn_text.append(value)
@@ -124,9 +128,13 @@ def final_text(events: Iterator[dict]) -> str:
     return "".join(by_step[max(by_step)]).strip()
 
 
-def llm_text(messages: list[dict], max_tokens: int | None = None, patient: bool = True) -> str:
+def llm_text(
+    messages: list[dict], max_tokens: int | None = None, patient: bool = True, meta: dict | None = None
+) -> str:
     """One plain LLM call (no tools). For map/reduce steps of background work, so patient by default."""
-    text = "".join(value for kind, value in _stream(messages, patient, max_tokens=max_tokens) if kind == "text")
+    text = "".join(
+        value for kind, value in _stream(messages, patient, meta, max_tokens=max_tokens) if kind == "text"
+    )
     if not text.strip():
         raise LLMError("The model returned an empty answer.")
     return text.strip()

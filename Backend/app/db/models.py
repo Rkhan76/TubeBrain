@@ -28,9 +28,18 @@ class User(Base):
     # Stored lower-cased, so "A@x.com" and "a@x.com" are the same account
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    # "user" | "admin" (see ROLES). Checked on the server for every /admin request.
+    role: Mapped[str] = mapped_column(String(16), default="user", server_default="user")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+ROLES = ("user", "admin")
 
 
 class Conversation(Base):
@@ -125,6 +134,83 @@ class VideoSummary(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class LlmUsage(Base):
+    """One model call (one HTTP request to the LLM provider, so a retry is its own row).
+    Written by the provider hook in agent/core.py; the admin panel sums these up."""
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # "chat" | "task:diagram" | "task:notes" | "task:summary" | "transcribe" | "other"
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    task_id: Mapped[int | None]
+    conversation_id: Mapped[int | None]
+    run_id: Mapped[int | None] = mapped_column(index=True)
+    model: Mapped[str] = mapped_column(String(128))
+    prompt_tokens: Mapped[int] = mapped_column(default=0)
+    completion_tokens: Mapped[int] = mapped_column(default=0)
+    total_tokens: Mapped[int] = mapped_column(default=0)
+    audio_sec: Mapped[float | None]                      # speech-to-text only
+    latency_ms: Mapped[int] = mapped_column(default=0)
+    status: Mapped[str] = mapped_column(String(16), default="ok")   # ok | rate_limited | error | aborted
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ApiLog(Base):
+    """One HTTP request to our API (not the noisy polling ones, see core/telemetry.py)."""
+    __tablename__ = "api_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(300))
+    status: Mapped[int]
+    duration_ms: Mapped[int]
+    user_id: Mapped[int | None]
+
+
+class AppEvent(Base):
+    """Warnings and errors from the code (crashed requests, crashed tasks, LLM retries) and admin actions."""
+    __tablename__ = "app_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    level: Mapped[str] = mapped_column(String(8), index=True)     # info | warning | error
+    source: Mapped[str] = mapped_column(String(80))               # logger name, "api" or "admin"
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)              # traceback
+    user_id: Mapped[int | None]
+
+
+class AgentRun(Base):
+    """The trace of one chat question: which tools the agent used, how long it took, how it ended.
+    Tokens are not stored here: they are the sum of the llm_usage rows with this run_id."""
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    conversation_id: Mapped[int | None]
+    question: Mapped[str | None] = mapped_column(Text)           # only when ADMIN_SHOW_QUESTIONS is on
+    question_chars: Mapped[int] = mapped_column(default=0)
+    # [{"name": "search_transcripts", "ms": 840, "args": "..."}]  (args only when questions are shown)
+    tools: Mapped[list | None] = mapped_column(JSONB)
+    steps: Mapped[int] = mapped_column(default=0)
+    # running | answered | general | not_found | gave_up | error | aborted
+    outcome: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[int | None]
 
 
 class UserVideo(Base):
