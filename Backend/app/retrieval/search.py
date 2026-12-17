@@ -34,6 +34,28 @@ class SearchHit:
     url: str   # link that starts at that same second (YouTube link, or the uploaded file with #t=)
 
 
+def make_hit(video: Video, chunk_id: int, text: str, start_sec: float, end_sec: float) -> SearchHit:
+    """A citable piece of a video. Used for search results, and for summary sections (chunk_id < 0)."""
+    return SearchHit(
+        chunk_id=chunk_id,
+        video_id=video.id,
+        youtube_video_id=video.youtube_video_id,
+        source=video.source,
+        media_url=video.media_url,
+        thumbnail_url=video.thumbnail_url,
+        video_title=video.title,
+        text=text,
+        start_sec=start_sec,
+        end_sec=end_sec,
+        # Citations are built in code, not by the LLM (DESIGN.md 6.5)
+        url=(
+            f"{video.media_url}#t={int(start_sec)}"
+            if video.source == "upload"
+            else f"https://youtu.be/{video.youtube_video_id}?t={int(start_sec)}"
+        ),
+    )
+
+
 def hybrid_search(
     db: Session,
     query: str,
@@ -56,25 +78,7 @@ def hybrid_search(
     ).all()
     by_id = {chunk.id: (chunk, video) for chunk, video in rows}
 
-    hits = []
-    for chunk_id in best_ids:   # keep the fusion order
-        chunk, video = by_id[chunk_id]
-        hits.append(SearchHit(
-            chunk_id=chunk.id,
-            video_id=video.id,
-            youtube_video_id=video.youtube_video_id,
-            source=video.source,
-            media_url=video.media_url,
-            thumbnail_url=video.thumbnail_url,
-            video_title=video.title,
-            text=chunk.text,
-            start_sec=chunk.start_sec,
-            end_sec=chunk.end_sec,
-            # Citations are built in code, not by the LLM (DESIGN.md 6.5)
-            url=(
-                f"{video.media_url}#t={int(chunk.start_sec)}"
-                if video.source == "upload"
-                else f"https://youtu.be/{video.youtube_video_id}?t={int(chunk.start_sec)}"
-            ),
-        ))
-    return hits
+    return [   # keep the fusion order
+        make_hit(video, chunk.id, chunk.text, chunk.start_sec, chunk.end_sec)
+        for chunk, video in (by_id[chunk_id] for chunk_id in best_ids)
+    ]

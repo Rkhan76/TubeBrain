@@ -15,6 +15,7 @@ import { PlayIcon, SendIcon, SparkleIcon } from "./icons";
 import Logo from "./Logo";
 import Markdown from "./Markdown";
 import { usePlayer } from "./Player";
+import TaskCard from "./TaskCard";
 import Thumb from "./Thumb";
 
 function formatTime(sec: number): string {
@@ -26,10 +27,40 @@ function formatTime(sec: number): string {
 }
 
 const EXAMPLES = [
-  "Summarize the main points",
   "What are the key takeaways?",
-  "What examples does the speaker give?",
+  "Make a flow diagram of this video",
+  "Make study notes I can download as a PDF",
 ];
+
+// Fixed markers the model writes (GENERAL_MARKER / NOT_FOUND_MARKER in Backend/app/agent/prompts.py)
+const GENERAL = "[[GENERAL]]";
+const NOT_FOUND = "[[NOT_FOUND]]";
+
+// Splits an answer into the part from the videos and the general-knowledge part (after [[GENERAL]]).
+// While streaming, a marker can arrive in pieces ("[[GEN"), so a half marker at the end is hidden.
+function splitAnswer(answer: string): { video: string; general: string | null } {
+  const text = answer.replace(NOT_FOUND, "").replace(/\[\[[A-Z_]*\]?$/, "");
+  const at = text.indexOf(GENERAL);
+  return at === -1
+    ? { video: text, general: null }
+    : { video: text.slice(0, at), general: text.slice(at + GENERAL.length) };
+}
+
+// Plain text for "Copy answer": markers become words
+function plainAnswer(answer: string): string {
+  const { video, general } = splitAnswer(answer);
+  return general === null ? video.trim() : `${video.trim()}\n\nGeneral knowledge (not from your videos):\n${general.trim()}`.trim();
+}
+
+const ALLOW_GENERAL_KEY = "tubebrain_allow_general";
+
+const TOOL_TEXT: Record<string, string> = {
+  list_videos: "Looking at your library…",
+  get_video_summary: "Reading the video summary…",
+  list_tasks: "Checking your tasks…",
+  get_task_status: "Checking your tasks…",
+  cancel_task: "Cancelling the task…",
+};
 
 // waiting: sent, first word not here yet | streaming: answer is being written
 // done | error | stopped (the user pressed Stop)
@@ -40,10 +71,32 @@ type Turn = {
   question: string;
   answer: string;
   citations: Citation[];
+  taskIds: number[]; // background tasks (diagram/notes/summary) this answer started
   status: TurnStatus;
   waitText: string; // progress text before the first word arrives
   error: string | null;
 };
+
+// The answer: the part from the videos (with citation chips), then, if the model added any, the general
+// knowledge in a separate labelled box so it is never mistaken for what a video said.
+function AnswerBody({ answer, citations }: { answer: string; citations: Citation[] }) {
+  const { video, general } = splitAnswer(answer);
+  return (
+    <>
+      {video.trim() && <Markdown text={video} citations={citations} />}
+      {general !== null && general.trim() && (
+        <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+            {video.trim() ? "General knowledge · not from your videos" : "Not in your videos · general knowledge"}
+          </p>
+          <div className="text-slate-700">
+            <Markdown text={general} citations={[]} />
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
 
 // "Thinking… 7s": the seconds counter shows the system is not stuck
 function Waiting({ text }: { text: string }) {
@@ -101,6 +154,14 @@ export default function Chat({
   const conversationId = useRef<number | null>(null);
   const [activeConv, setActiveConv] = useState<number | null>(null);
   const [openError, setOpenError] = useState<string | null>(null); // a chat from the list failed to open
+  // Off = answers only from the videos. On = the model may add labelled general knowledge.
+  const [allowGeneral, setAllowGeneral] = useState(() => localStorage.getItem(ALLOW_GENERAL_KEY) !== "0");
+  function toggleGeneral() {
+    setAllowGeneral((on) => {
+      localStorage.setItem(ALLOW_GENERAL_KEY, on ? "0" : "1");
+      return !on;
+    });
+  }
   function selectConversation(id: number | null) {
     conversationId.current = id;
     setActiveConv(id);
@@ -116,6 +177,7 @@ export default function Chat({
         question: q.content,
         answer: a.content,
         citations: a.citations,
+        taskIds: a.task_ids ?? [],
         status: "done",
         waitText: "",
         error: null,
@@ -204,7 +266,16 @@ export default function Chat({
 
     setTurns((prev) => [
       ...prev,
-      { id, question, answer: "", citations: [], status: "waiting", waitText: "Sending your question…", error: null },
+      {
+        id,
+        question,
+        answer: "",
+        citations: [],
+        taskIds: [],
+        status: "waiting",
+        waitText: "Sending your question…",
+        error: null,
+      },
     ]);
     setMessage("");
     if (inputRef.current) inputRef.current.style.height = "auto";
@@ -212,15 +283,29 @@ export default function Chat({
     let finished = false;
     try {
       await streamChat(
-        { message: question, videoIds, conversationId: conversationId.current },
+        { message: question, videoIds, conversationId: conversationId.current, allowGeneral },
         (event) => {
           if (event.type === "status") {
             patch({
               waitText:
-                event.stage === "searching"
-                  ? "Searching your videos…"
-                  : `Found ${event.chunks ?? ""} relevant passages. Writing the answer…`,
+                event.stage === "thinking"
+                  ? event.step === 1
+                    ? "Thinking…"
+                    : "Reading the results…"
+                  : event.tool === "search_transcripts"
+                    ? `Searching: “${event.query ?? ""}”…`
+                    : event.tool === "start_task"
+                      ? `Handing the ${event.task_type ?? "task"} to a specialist agent…`
+                      : (TOOL_TEXT[event.tool] ?? "Working…"),
             });
+          } else if (event.type === "task") {
+            // Show the task's card right away; the card then polls for progress by itself
+            queryClient.setQueryData(["task", event.task.id], event.task);
+            setTurns((prev) =>
+              prev.map((t) =>
+                t.id === id && !t.taskIds.includes(event.task.id) ? { ...t, taskIds: [...t.taskIds, event.task.id] } : t,
+              ),
+            );
           } else if (event.type === "delta") {
             setTurns((prev) =>
               prev.map((t) =>
@@ -289,7 +374,7 @@ export default function Chat({
 
   async function copy(turn: Turn) {
     try {
-      await navigator.clipboard.writeText(turn.answer);
+      await navigator.clipboard.writeText(plainAnswer(turn.answer));
       setCopiedId(turn.id);
       setTimeout(() => setCopiedId((c) => (c === turn.id ? null : c)), 1500);
     } catch {
@@ -359,7 +444,7 @@ export default function Chat({
             <p className="mt-3 text-sm font-semibold text-slate-800">What would you like to know?</p>
             <p className="mt-1 text-xs text-slate-500">
               {canAsk
-                ? "Answers come only from your videos, with timestamps you can click."
+                ? "Answers come from your videos, with timestamps you can click. Ask for a diagram, notes or a summary too."
                 : "Add a video above and wait until it is ready, then ask away."}
             </p>
             {canAsk && (
@@ -392,7 +477,7 @@ export default function Chat({
               <div className="flex items-start gap-3">
                 <Logo size={28} />
                 <div className="min-w-0 flex-1 text-[15px] leading-7 text-slate-700">
-                  <Markdown text={t.answer} citations={t.citations} />
+                  <AnswerBody answer={t.answer} citations={t.citations} />
                   {t.status === "streaming" && (
                     <span className="inline-block h-4 w-1.5 translate-y-0.5 animate-pulse rounded-sm bg-indigo-400" />
                   )}
@@ -408,6 +493,14 @@ export default function Chat({
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {t.taskIds.length > 0 && (
+              <div className="space-y-2 pl-10">
+                {t.taskIds.map((taskId) => (
+                  <TaskCard key={taskId} id={taskId} />
+                ))}
               </div>
             )}
 
@@ -507,9 +600,30 @@ export default function Chat({
             </button>
           )}
         </div>
-        <p className="mt-1.5 px-1 text-[11px] text-slate-500">
-          Enter to send · Shift+Enter for a new line · / to focus
-        </p>
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 px-1">
+          <p className="text-[11px] text-slate-500">Enter to send · Shift+Enter for a new line · / to focus</p>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={allowGeneral}
+            onClick={toggleGeneral}
+            title={
+              allowGeneral
+                ? "When your videos don't cover something, the answer may add general knowledge, clearly labelled."
+                : "Answers come only from your videos."
+            }
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 transition hover:text-slate-900"
+          >
+            <span
+              className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition ${allowGeneral ? "bg-indigo-500" : "bg-slate-300"}`}
+            >
+              <span
+                className={`absolute h-2.5 w-2.5 rounded-full bg-white transition ${allowGeneral ? "left-3" : "left-0.5"}`}
+              />
+            </span>
+            {allowGeneral ? "Videos + general knowledge" : "Only my videos"}
+          </button>
+        </div>
       </form>
     </section>
   );

@@ -182,11 +182,17 @@ export type Citation = {
 export type ChatResponse = {
   answer: string;
   citations: Citation[];
+  task_ids: number[];
   conversation_id: number;
 };
 
 // Matches ConversationOut in backend/app/api/chat.py
-export type ConversationMessage = { role: "user" | "assistant"; content: string; citations: Citation[] };
+export type ConversationMessage = {
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  task_ids: number[]; // background tasks this answer started
+};
 export type Conversation = { id: number; messages: ConversationMessage[] };
 
 // The chat the user was last in (so a refresh brings it back). null = no chat yet.
@@ -252,17 +258,50 @@ export async function chat(args: {
   return res.json();
 }
 
-// Events coming from /chat/stream (stream_answer in backend/app/agent/answer.py)
+// ---------- Background tasks (matches TaskOut in Backend/app/api/tasks.py) ----------
+export type TaskType = "diagram" | "notes" | "summary";
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type Task = {
+  id: number;
+  type: TaskType;
+  title: string;
+  status: TaskStatus;
+  progress: string | null; // what the worker agent is doing right now
+  error: string | null;
+  // diagram: mermaid (+ caption); notes/summary: markdown + citations
+  result: { mermaid?: string; caption?: string; markdown?: string; citations?: Citation[] } | null;
+  created_at: string | null;
+  finished_at: string | null;
+};
+
+export async function fetchTask(id: number): Promise<Task> {
+  const res = await authFetch(`/api/tasks/${id}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function cancelTask(id: number): Promise<Task> {
+  return (await sendJson(`/api/tasks/${id}/cancel`, "POST")).json();
+}
+
+export async function retryTask(id: number): Promise<Task> {
+  return (await sendJson(`/api/tasks/${id}/retry`, "POST")).json();
+}
+
+// Events coming from /chat/stream (run_agent in Backend/app/agent/loop.py)
 export type ChatEvent =
-  | { type: "status"; stage: "searching" | "generating"; chunks?: number } // intermediate progress
+  | { type: "status"; stage: "thinking"; step: number } // the agent is deciding what to do
+  | { type: "status"; stage: "tool"; tool: string; query?: string; task_type?: string } // a tool is running
+  | { type: "task"; task: Task } // a background task was started (show its card now)
   | { type: "delta"; text: string } // next chunk of the answer
-  | { type: "done"; citations: Citation[]; conversation_id: number } // answer complete, now the sources
+  | { type: "done"; citations: Citation[]; task_ids: number[]; conversation_id: number } // answer complete
   | { type: "error"; message: string };
 
 // Reads the answer in chunks. Calls onEvent for every event.
 // (EventSource only does GET but we need POST, hence fetch + ReadableStream.)
+// allowGeneral: the model may add labelled general knowledge when the videos don't cover something.
 export async function streamChat(
-  args: { message: string; videoIds: number[]; conversationId: number | null },
+  args: { message: string; videoIds: number[]; conversationId: number | null; allowGeneral: boolean },
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -273,6 +312,7 @@ export async function streamChat(
       message: args.message,
       video_ids: args.videoIds.length > 0 ? args.videoIds : null,
       conversation_id: args.conversationId,
+      allow_general: args.allowGeneral,
     }),
     signal,
   });

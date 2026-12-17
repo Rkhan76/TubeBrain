@@ -68,6 +68,60 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16))        # "user" | "assistant"
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSONB)   # assistant messages only
+    # Background tasks (diagram/notes/summary) this answer started, so a reopened chat shows their cards
+    task_ids: Mapped[list | None] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class Task(Base):
+    """One background job done by a worker agent (diagram, notes, summary).
+
+    The chat agent creates it with the start_task tool and does NOT wait for it: the worker runs in a
+    thread pool, writes progress here, and the frontend polls this row until it is done.
+    status: queued -> running -> done | failed | cancelled"""
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    type: Mapped[str] = mapped_column(String(16))              # "diagram" | "notes" | "summary"
+    title: Mapped[str] = mapped_column(String(200))
+    # What the worker was asked: {"topic": "...", "video_ids": [...], "language": "..."}
+    input: Mapped[dict] = mapped_column(JSONB)
+    # Same type + videos + topic + language = same key: a finished result is reused instead of redone
+    cache_key: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    progress: Mapped[str | None] = mapped_column(String(200))  # "Writing notes for video 2 of 3"
+    # diagram: {"mermaid": "..."}; notes/summary: {"markdown": "...", "citations": [...]}
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # Touched on every progress update: a "running" task whose heartbeat stops is known to be dead
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class VideoSummary(Base):
+    """Cached whole-video summary (map-reduce over the transcript), one per video and language.
+    Building one costs several LLM calls, so it is made once and reused by chat, diagrams and notes.
+    Videos are shared between users, so this is too; access is still checked through user_videos."""
+    __tablename__ = "video_summaries"
+
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), primary_key=True)
+    language: Mapped[str] = mapped_column(String(64), primary_key=True)
+    overview: Mapped[str] = mapped_column(Text)
+    # [{"title": "...", "start_sec": 0.0, "end_sec": 300.0, "points": "- ...\n- ..."}, ...]
+    sections: Mapped[list] = mapped_column(JSONB)
+    model: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

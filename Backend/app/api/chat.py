@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.agent.answer import answer_question, stream_answer
+from app.agent.loop import answer_question, run_agent
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.db import conversations
@@ -25,6 +25,9 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=1000)
     video_ids: list[int] | None = None    # None/empty = all ready videos
     conversation_id: int | None = None    # None = start a new conversation
+    # True: the model may add general knowledge (labelled, after the videos' answer) when the videos
+    # don't cover something. False: answers come only from the videos.
+    allow_general: bool = True
 
 
 class CitationOut(BaseModel):
@@ -44,6 +47,7 @@ class CitationOut(BaseModel):
 class ChatResponse(BaseModel):
     answer: str
     citations: list[CitationOut]
+    task_ids: list[int] = []   # background tasks this answer started (poll them at /tasks)
     conversation_id: int
 
 
@@ -51,6 +55,7 @@ class MessageOut(BaseModel):
     role: str
     content: str
     citations: list[CitationOut] = []
+    task_ids: list[int] = []
 
 
 class ConversationOut(BaseModel):
@@ -84,7 +89,7 @@ def _conversation_out(db: Session, conv) -> dict:
     return {
         "id": conv.id,
         "messages": [
-            {"role": m.role, "content": m.content, "citations": m.citations or []}
+            {"role": m.role, "content": m.content, "citations": m.citations or [], "task_ids": m.task_ids or []}
             for m in conversations.messages_of(db, conv.id)
         ],
     }
@@ -167,9 +172,11 @@ def chat(
     question = body.message.strip()
     history = _load_history(db, user.id, body.conversation_id)
     try:
-        result = answer_question(db, user.id, question, body.video_ids, history)
+        result = answer_question(
+            user.id, question, body.video_ids, history, body.allow_general, body.conversation_id
+        )
         conversation_id = conversations.save_turn(
-            db, user.id, body.conversation_id, question, result["answer"], result["citations"]
+            db, user.id, body.conversation_id, question, result["answer"], result["citations"], result["task_ids"]
         )
         return {**result, "conversation_id": conversation_id}
     except LLMRateLimited as e:
@@ -198,14 +205,17 @@ def chat_stream(body: ChatRequest, user: User = Depends(get_current_user)):
     def events() -> Iterator[str]:
         parts: list[str] = []
         try:
-            for event in stream_answer(user_id, question, body.video_ids, history):
+            for event in run_agent(
+                user_id, question, body.video_ids, history, body.allow_general, body.conversation_id
+            ):
                 if event["type"] == "delta":
                     parts.append(event["text"])
                 elif event["type"] == "done":
                     # The whole turn is saved only now, once the answer is complete
                     with SessionLocal() as db:
                         event["conversation_id"] = conversations.save_turn(
-                            db, user_id, body.conversation_id, question, "".join(parts), event["citations"]
+                            db, user_id, body.conversation_id, question, "".join(parts),
+                            event["citations"], event["task_ids"],
                         )
                 yield _sse(event)
         except LLMRateLimited as e:

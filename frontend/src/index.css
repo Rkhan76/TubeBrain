@@ -114,6 +114,12 @@ a:focus-visible {
 .dark .bg-amber-100 {
   background-color: rgb(245 158 11 / 0.2);
 }
+.dark .bg-amber-50 {
+  background-color: rgb(245 158 11 / 0.1);
+}
+.dark .bg-emerald-50 {
+  background-color: rgb(16 185 129 / 0.12);
+}
 .dark .from-rose-50 {
   --tw-gradient-from: rgb(244 63 94 / 0.14);
 }
@@ -127,6 +133,9 @@ a:focus-visible {
 }
 .dark .border-rose-200 {
   border-color: rgb(244 63 94 / 0.4);
+}
+.dark .border-amber-200 {
+  border-color: rgb(245 158 11 / 0.4);
 }
 
 /* coloured text needs to be lighter on a dark background */
@@ -153,6 +162,7 @@ a:focus-visible {
 .dark .text-emerald-700 {
   color: #6ee7b7;
 }
-.dark .text-amber-700 {
+.dark .text-amber-700,
+.dark .text-amber-800 {
   color: #fcd34d;
 }

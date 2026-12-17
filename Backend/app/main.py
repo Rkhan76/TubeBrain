@@ -5,7 +5,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from sqlalchemy import text
 
-from app.api import auth, chat, ingest, playlists, search, upload, videos
+from app.agent.tasks import recover_tasks
+from app.api import auth, chat, ingest, playlists, search, tasks, upload, videos
 from app.db import crud
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
@@ -38,6 +39,8 @@ with engine.begin() as conn:
     conn.execute(text(
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_videos_content_hash ON videos (content_hash)"
     ))
+    # Background tasks an answer started (tasks / video_summaries are new tables: create_all made them)
+    conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS task_ids JSONB"))
 
 
 def _recover_unfinished_videos() -> None:
@@ -56,6 +59,8 @@ def _recover_unfinished_videos() -> None:
 async def lifespan(app: FastAPI):
     # Start recovery as soon as the server starts, but don't block startup (hence a thread)
     threading.Thread(target=_recover_unfinished_videos, daemon=True, name="recover").start()
+    # Diagram/notes/summary tasks whose threads died with the old process go back in the queue
+    threading.Thread(target=recover_tasks, daemon=True, name="recover-tasks").start()
     yield
 
 
@@ -67,6 +72,7 @@ app.include_router(upload.router)
 app.include_router(playlists.router)
 app.include_router(search.router)
 app.include_router(chat.router)
+app.include_router(tasks.router)
 
 
 @app.get("/health")

@@ -1,7 +1,7 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from app.db.models import Conversation, Message
+from app.db.models import Conversation, Message, Task
 
 
 def get_conversation(db: Session, user_id: int, conversation_id: int) -> Conversation | None:
@@ -35,9 +35,11 @@ def save_turn(
     question: str,
     answer: str,
     citations: list[dict],
+    task_ids: list[int] | None = None,
 ) -> int:
     """Saves the question and its answer together (a failed or stopped answer leaves no half turn).
-    Creates the conversation on the first turn. Returns the conversation id."""
+    Creates the conversation on the first turn. Returns the conversation id.
+    task_ids: background tasks this answer started (their cards are shown again when the chat is reopened)."""
     if conversation_id is None:
         conv = Conversation(user_id=user_id, title=question[:60])
         db.add(conv)
@@ -48,9 +50,17 @@ def save_turn(
 
     db.add(Message(conversation_id=conv.id, user_id=user_id, role="user", content=question))
     db.add(Message(
-        conversation_id=conv.id, user_id=user_id, role="assistant", content=answer, citations=citations
+        conversation_id=conv.id, user_id=user_id, role="assistant", content=answer, citations=citations,
+        task_ids=task_ids or None,
     ))
     db.commit()
+    if task_ids:
+        # Tasks started in a brand-new chat had no conversation id yet: link them now
+        db.execute(
+            update(Task).where(Task.id.in_(task_ids), Task.user_id == user_id, Task.conversation_id.is_(None))
+            .values(conversation_id=conv.id)
+        )
+        db.commit()
     return conv.id
 
 
