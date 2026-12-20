@@ -13,6 +13,7 @@ import time
 import httpx
 
 from app.core.config import settings
+from app.core.telemetry import record_llm_call
 from app.ingestion import media
 from app.ingestion.transcript import Segment, Transcript
 
@@ -45,15 +46,27 @@ def _download_audio(client: httpx.Client, url: str) -> bytes:
     raise TranscriptionFailed("The audio was not ready in time")
 
 
-def _transcribe_window(client: httpx.Client, audio: bytes, offset: float) -> tuple[list[Segment], str | None]:
+def _transcribe_window(
+    client: httpx.Client, audio: bytes, offset: float, seconds: float | None = None
+) -> tuple[list[Segment], str | None]:
     endpoint, key = _api()
     for attempt in range(5):
+        started = time.monotonic()
         r = client.post(
             endpoint,
             headers={"Authorization": f"Bearer {key}"},
             files={"file": ("audio.mp3", audio, "audio/mpeg")},
             data={"model": settings.transcribe_model, "response_format": "verbose_json", "temperature": "0"},
         )
+        # Speech-to-text is billed by audio length, so that is what the admin panel records (no user: a video
+        # is processed once for everyone who added it)
+        record_llm_call({"kind": "transcribe"}, {
+            "status": "ok" if r.status_code == 200 else "rate_limited" if r.status_code == 429 else "error",
+            "model": settings.transcribe_model,
+            "audio_sec": seconds if r.status_code == 200 else 0,
+            "latency_ms": int((time.monotonic() - started) * 1000),
+            "error": None if r.status_code == 200 else f"HTTP {r.status_code}",
+        })
         if r.status_code == 429 and attempt < 4:
             # Rate limited: the server says how long to wait (capped, so we never hang for minutes)
             wait = min(float(r.headers.get("retry-after", 15)), 60)
@@ -93,7 +106,8 @@ def transcribe_upload(public_id: str, duration_sec: int | None) -> Transcript:
                 else:
                     end = min(start + window, duration_sec)
                     url, offset = media.audio_url(public_id, start, end), float(start)
-                part, lang = _transcribe_window(client, _download_audio(client, url), offset)
+                seconds = (end - start) if start is not None else duration_sec
+                part, lang = _transcribe_window(client, _download_audio(client, url), offset, seconds)
                 segments.extend(part)
                 language = language or lang
     except httpx.HTTPError as e:

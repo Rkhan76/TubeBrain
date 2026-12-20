@@ -1,11 +1,17 @@
 import logging
 import threading
+import time
+import traceback
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import text
 
-from app.api import auth, chat, ingest, playlists, search, upload, videos
+from app.agent.tasks import recover_tasks
+from app.api import admin, auth, chat, ingest, playlists, quizzes, search, tasks, upload, videos
+from app.core import telemetry
+from app.core.config import settings
+from app.core.security import decode_access_token
 from app.db import crud
 from app.db.models import Base
 from app.db.session import SessionLocal, engine
@@ -38,6 +44,16 @@ with engine.begin() as conn:
     conn.execute(text(
         "CREATE UNIQUE INDEX IF NOT EXISTS ix_videos_content_hash ON videos (content_hash)"
     ))
+    # Background tasks an answer started (tasks / video_summaries are new tables: create_all made them)
+    conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS task_ids JSONB"))
+    # Roles: every existing user becomes a normal "user"
+    conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS role VARCHAR(16) NOT NULL DEFAULT 'user'"))
+    # The first admin of an existing database: ADMIN_EMAILS, but only while nobody is an admin yet
+    if settings.admin_email_set and not conn.scalar(text("SELECT 1 FROM users WHERE role = 'admin' LIMIT 1")):
+        conn.execute(
+            text("UPDATE users SET role = 'admin' WHERE email = ANY(:emails)"),
+            {"emails": sorted(settings.admin_email_set)},
+        )
 
 
 def _recover_unfinished_videos() -> None:
@@ -56,10 +72,42 @@ def _recover_unfinished_videos() -> None:
 async def lifespan(app: FastAPI):
     # Start recovery as soon as the server starts, but don't block startup (hence a thread)
     threading.Thread(target=_recover_unfinished_videos, daemon=True, name="recover").start()
+    # Diagram/notes/summary tasks whose threads died with the old process go back in the queue
+    threading.Thread(target=recover_tasks, daemon=True, name="recover-tasks").start()
+    # Admin panel data: logs/usage are saved by one background writer; old rows are deleted once a day
+    telemetry.install_log_handler()
+    telemetry.start_writer()
+    threading.Thread(target=telemetry.cleanup_loop, daemon=True, name="telemetry-cleanup").start()
     yield
+    telemetry.flush()   # do not lose the last couple of seconds of logs on a normal shutdown
 
 
 app = FastAPI(title="TubeBrain", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def access_log(request: Request, call_next):
+    """One row per API request (method, path, status, time, user) for the admin panel's Logs tab, and
+    an error event with the traceback if a request crashes."""
+    started = time.perf_counter()
+    header = request.headers.get("authorization", "")
+    user_id = decode_access_token(header[7:]) if header.lower().startswith("bearer ") else None
+    try:
+        response = await call_next(request)
+    except Exception as e:
+        telemetry.log_event(
+            "error", "api", f"{request.method} {request.url.path} crashed: {type(e).__name__}: {e}",
+            traceback.format_exc(), user_id,
+        )
+        telemetry.log_request(
+            request.method, request.url.path, 500, int((time.perf_counter() - started) * 1000), user_id
+        )
+        raise
+    telemetry.log_request(
+        request.method, request.url.path, response.status_code, int((time.perf_counter() - started) * 1000), user_id
+    )
+    return response
+
 app.include_router(auth.router)
 app.include_router(ingest.router)
 app.include_router(videos.router)
@@ -67,6 +115,9 @@ app.include_router(upload.router)
 app.include_router(playlists.router)
 app.include_router(search.router)
 app.include_router(chat.router)
+app.include_router(tasks.router)
+app.include_router(quizzes.router)
+app.include_router(admin.router)
 
 
 @app.get("/health")

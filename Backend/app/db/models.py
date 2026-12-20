@@ -28,9 +28,18 @@ class User(Base):
     # Stored lower-cased, so "A@x.com" and "a@x.com" are the same account
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255))
+    # "user" | "admin" (see ROLES). Checked on the server for every /admin request.
+    role: Mapped[str] = mapped_column(String(16), default="user", server_default="user")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+ROLES = ("user", "admin")
 
 
 class Conversation(Base):
@@ -68,9 +77,172 @@ class Message(Base):
     role: Mapped[str] = mapped_column(String(16))        # "user" | "assistant"
     content: Mapped[str] = mapped_column(Text)
     citations: Mapped[list | None] = mapped_column(JSONB)   # assistant messages only
+    # Background tasks (diagram/notes/summary) this answer started, so a reopened chat shows their cards
+    task_ids: Mapped[list | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class Quiz(Base):
+    """A quiz on the user's videos, played inside a chat: the agent asks one question at a time, the user
+    answers in the chat, and each answer is graded against a reference answer saved here when the questions
+    were made (so grading never needs a new search). The reference answers stay on the server until a
+    question has been answered or skipped.
+    status: active -> finished (all questions done) | stopped (the user ended it)"""
+    __tablename__ = "quizzes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    language: Mapped[str] = mapped_column(String(64))
+    video_ids: Mapped[list] = mapped_column(JSONB)
+    # [{"q": "...", "ref": "reference answer", "video_id": 1, "start_sec": 10.0, "end_sec": 60.0,
+    #   "evidence": "the transcript passage the question came from"}]
+    questions: Mapped[list] = mapped_column(JSONB)
+    # One entry per finished question, in order:
+    # {"i": 0, "answer": "...", "verdict": "correct|partial|wrong|skipped", "score": 1.0,
+    #  "feedback": "...", "missing": [...], "better": "..."}
+    results: Mapped[list] = mapped_column(JSONB, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Task(Base):
+    """One background job done by a worker agent (diagram, notes, summary).
+
+    The chat agent creates it with the start_task tool and does NOT wait for it: the worker runs in a
+    thread pool, writes progress here, and the frontend polls this row until it is done.
+    status: queued -> running -> done | failed | cancelled"""
+    __tablename__ = "tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    type: Mapped[str] = mapped_column(String(16))              # "diagram" | "notes" | "summary"
+    title: Mapped[str] = mapped_column(String(200))
+    # What the worker was asked: {"topic": "...", "video_ids": [...], "language": "..."}
+    input: Mapped[dict] = mapped_column(JSONB)
+    # Same type + videos + topic + language = same key: a finished result is reused instead of redone
+    cache_key: Mapped[str] = mapped_column(String(64), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
+    progress: Mapped[str | None] = mapped_column(String(200))  # "Writing notes for video 2 of 3"
+    # diagram: {"mermaid": "..."}; notes/summary: {"markdown": "...", "citations": [...]}
+    result: Mapped[dict | None] = mapped_column(JSONB)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    # Touched on every progress update: a "running" task whose heartbeat stops is known to be dead
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class VideoSummary(Base):
+    """Cached whole-video summary (map-reduce over the transcript), one per video and language.
+    Building one costs several LLM calls, so it is made once and reused by chat, diagrams and notes.
+    Videos are shared between users, so this is too; access is still checked through user_videos."""
+    __tablename__ = "video_summaries"
+
+    video_id: Mapped[int] = mapped_column(ForeignKey("videos.id", ondelete="CASCADE"), primary_key=True)
+    language: Mapped[str] = mapped_column(String(64), primary_key=True)
+    overview: Mapped[str] = mapped_column(Text)
+    # [{"title": "...", "start_sec": 0.0, "end_sec": 300.0, "points": "- ...\n- ..."}, ...]
+    sections: Mapped[list] = mapped_column(JSONB)
+    model: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class LlmUsage(Base):
+    """One model call (one HTTP request to the LLM provider, so a retry is its own row).
+    Written by the provider hook in agent/core.py; the admin panel sums these up."""
+    __tablename__ = "llm_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # "chat" | "task:diagram" | "task:notes" | "task:summary" | "transcribe" | "other"
+    kind: Mapped[str] = mapped_column(String(24), index=True)
+    task_id: Mapped[int | None]
+    conversation_id: Mapped[int | None]
+    run_id: Mapped[int | None] = mapped_column(index=True)
+    model: Mapped[str] = mapped_column(String(128))
+    prompt_tokens: Mapped[int] = mapped_column(default=0)
+    completion_tokens: Mapped[int] = mapped_column(default=0)
+    total_tokens: Mapped[int] = mapped_column(default=0)
+    audio_sec: Mapped[float | None]                      # speech-to-text only
+    latency_ms: Mapped[int] = mapped_column(default=0)
+    status: Mapped[str] = mapped_column(String(16), default="ok")   # ok | rate_limited | error | aborted
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class ApiLog(Base):
+    """One HTTP request to our API (not the noisy polling ones, see core/telemetry.py)."""
+    __tablename__ = "api_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    method: Mapped[str] = mapped_column(String(8))
+    path: Mapped[str] = mapped_column(String(300))
+    status: Mapped[int]
+    duration_ms: Mapped[int]
+    user_id: Mapped[int | None]
+
+
+class AppEvent(Base):
+    """Warnings and errors from the code (crashed requests, crashed tasks, LLM retries) and admin actions."""
+    __tablename__ = "app_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    level: Mapped[str] = mapped_column(String(8), index=True)     # info | warning | error
+    source: Mapped[str] = mapped_column(String(80))               # logger name, "api" or "admin"
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[str | None] = mapped_column(Text)              # traceback
+    user_id: Mapped[int | None]
+
+
+class AgentRun(Base):
+    """The trace of one chat question: which tools the agent used, how long it took, how it ended.
+    Tokens are not stored here: they are the sum of the llm_usage rows with this run_id."""
+    __tablename__ = "agent_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    conversation_id: Mapped[int | None]
+    question: Mapped[str | None] = mapped_column(Text)           # only when ADMIN_SHOW_QUESTIONS is on
+    question_chars: Mapped[int] = mapped_column(default=0)
+    # [{"name": "search_transcripts", "ms": 840, "args": "..."}]  (args only when questions are shown)
+    tools: Mapped[list | None] = mapped_column(JSONB)
+    steps: Mapped[int] = mapped_column(default=0)
+    # running | answered | general | not_found | gave_up | error | aborted
+    outcome: Mapped[str] = mapped_column(String(16), default="running", index=True)
+    error: Mapped[str | None] = mapped_column(Text)
+    duration_ms: Mapped[int | None]
 
 
 class UserVideo(Base):

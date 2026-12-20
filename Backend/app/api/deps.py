@@ -25,3 +25,11 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return user
+
+
+def require_admin(user: User = Depends(get_current_user)) -> User:
+    """For /admin routes. The role is read from the database on every request (get_current_user loads the
+    user), so taking someone's admin role away works immediately, even if their login token is still valid."""
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="Admins only")
+    return user

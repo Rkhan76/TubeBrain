@@ -5,6 +5,7 @@ import {
   clearSession,
   getStoredUser,
   login as apiLogin,
+  refreshUser,
   register as apiRegister,
   setUnauthorizedHandler,
   type AuthUser,
@@ -29,6 +30,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryClient.clear();
     setUser(null);
   }, [queryClient]);
+
+  // Re-read the user (and so the role) from the server when the app opens
+  useEffect(() => {
+    if (getStoredUser()) refreshUser().then((fresh) => fresh && setUser(fresh)).catch(() => {});
+  }, []);
 
   // An expired/invalid token (401 from any request) sends the user back to the login screen
   useEffect(() => {

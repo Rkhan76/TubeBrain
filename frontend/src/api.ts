@@ -33,7 +33,8 @@ export type VideoStatus = {
 const TOKEN_KEY = "tubebrain_token";
 const USER_KEY = "tubebrain_user";
 
-export type AuthUser = { id: number; email: string };
+// is_admin only decides whether the "Admin panel" link is shown; the server checks the role on every /admin request
+export type AuthUser = { id: number; email: string; role?: string; is_admin?: boolean };
 
 export function getToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -91,6 +92,16 @@ async function authenticate(path: "login" | "register", email: string, password:
   const data: { access_token: string; user: AuthUser } = await res.json();
   saveSession(data.access_token, data.user);
   return data.user;
+}
+
+// The role can change after login (an admin promotes or demotes someone), so it is re-read from the server
+// when the app opens. This also fills it in for sessions saved before roles existed.
+export async function refreshUser(): Promise<AuthUser | null> {
+  const res = await authFetch("/api/auth/me");
+  if (!res.ok) return null;
+  const user: AuthUser = await res.json();
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+  return user;
 }
 
 export const login = (email: string, password: string) => authenticate("login", email, password);
@@ -182,11 +193,17 @@ export type Citation = {
 export type ChatResponse = {
   answer: string;
   citations: Citation[];
+  task_ids: number[];
   conversation_id: number;
 };
 
 // Matches ConversationOut in backend/app/api/chat.py
-export type ConversationMessage = { role: "user" | "assistant"; content: string; citations: Citation[] };
+export type ConversationMessage = {
+  role: "user" | "assistant";
+  content: string;
+  citations: Citation[];
+  task_ids: number[]; // background tasks this answer started
+};
 export type Conversation = { id: number; messages: ConversationMessage[] };
 
 // The chat the user was last in (so a refresh brings it back). null = no chat yet.
@@ -252,17 +269,80 @@ export async function chat(args: {
   return res.json();
 }
 
-// Events coming from /chat/stream (stream_answer in backend/app/agent/answer.py)
+// ---------- Background tasks (matches TaskOut in Backend/app/api/tasks.py) ----------
+export type TaskType = "diagram" | "notes" | "summary";
+export type TaskStatus = "queued" | "running" | "done" | "failed" | "cancelled";
+export type Task = {
+  id: number;
+  type: TaskType;
+  title: string;
+  status: TaskStatus;
+  progress: string | null; // what the worker agent is doing right now
+  error: string | null;
+  // diagram: mermaid (+ caption); notes/summary: markdown + citations
+  result: { mermaid?: string; caption?: string; markdown?: string; citations?: Citation[] } | null;
+  created_at: string | null;
+  finished_at: string | null;
+};
+
+export async function fetchTask(id: number): Promise<Task> {
+  const res = await authFetch(`/api/tasks/${id}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function cancelTask(id: number): Promise<Task> {
+  return (await sendJson(`/api/tasks/${id}/cancel`, "POST")).json();
+}
+
+export async function retryTask(id: number): Promise<Task> {
+  return (await sendJson(`/api/tasks/${id}/retry`, "POST")).json();
+}
+
+// A quiz played in the chat (matches quiz_out in Backend/app/agent/quiz.py). The answer to a question is only
+// included once that question is finished.
+export type QuizQuestion = {
+  state: "done" | "current" | "pending";
+  q?: string; // not sent for questions that have not come up yet
+  verdict?: "correct" | "partial" | "wrong" | "skipped";
+  score?: number;
+  answer?: string;
+  feedback?: string;
+  missing?: string[];
+  better?: string;
+};
+export type Quiz = {
+  id: number;
+  title: string;
+  status: "active" | "finished" | "stopped";
+  total: number;
+  answered: number;
+  points: number;
+  questions: QuizQuestion[];
+};
+
+// The quiz being played in a chat, or null
+export async function fetchActiveQuiz(conversationId: number): Promise<Quiz | null> {
+  const res = await authFetch(`/api/conversations/${conversationId}/quiz`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+// Events coming from /chat/stream (run_agent in Backend/app/agent/loop.py)
 export type ChatEvent =
-  | { type: "status"; stage: "searching" | "generating"; chunks?: number } // intermediate progress
+  | { type: "status"; stage: "thinking"; step: number } // the agent is deciding what to do
+  | { type: "status"; stage: "tool"; tool: string; query?: string; task_type?: string } // a tool is running
+  | { type: "task"; task: Task } // a background task was started (show its card now)
+  | { type: "quiz"; quiz: Quiz } // a quiz started, or moved on after an answer (update the quiz bar)
   | { type: "delta"; text: string } // next chunk of the answer
-  | { type: "done"; citations: Citation[]; conversation_id: number } // answer complete, now the sources
+  | { type: "done"; citations: Citation[]; task_ids: number[]; quiz_ids?: number[]; conversation_id: number } // answer complete
   | { type: "error"; message: string };
 
 // Reads the answer in chunks. Calls onEvent for every event.
 // (EventSource only does GET but we need POST, hence fetch + ReadableStream.)
+// allowGeneral: the model may add labelled general knowledge when the videos don't cover something.
 export async function streamChat(
-  args: { message: string; videoIds: number[]; conversationId: number | null },
+  args: { message: string; videoIds: number[]; conversationId: number | null; allowGeneral: boolean },
   onEvent: (event: ChatEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -273,6 +353,7 @@ export async function streamChat(
       message: args.message,
       video_ids: args.videoIds.length > 0 ? args.videoIds : null,
       conversation_id: args.conversationId,
+      allow_general: args.allowGeneral,
     }),
     signal,
   });
@@ -381,4 +462,86 @@ export function uploadVideo(file: File, onProgress: (percent: number) => void): 
     form.append("file", file);
     xhr.send(form);
   });
+}
+
+// ---------- Admin panel ----------
+// Every /api/admin route needs the admin role; the server answers 403 to anyone else.
+export type UsageNumbers = {
+  calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  audio_sec: number;
+  cost: number;
+};
+export type DayUsage = UsageNumbers & { day: string; failed_calls: number };
+export type AdminOverview = {
+  users: { total: number; new: number; admins: number };
+  videos: Record<string, number>;
+  tasks: Record<string, number>;
+  usage: { today: UsageNumbers; period: UsageNumbers; rate_limited: number; errors: number };
+  errors_24h: { events: number; server_errors: number };
+  series: DayUsage[];
+  config: Record<string, string | number | boolean>;
+};
+export type UsageGroup = UsageNumbers & { key: string };
+export type AdminUsage = {
+  days: number;
+  series: DayUsage[];
+  by_kind: UsageGroup[];
+  by_model: UsageGroup[];
+  by_status: UsageGroup[];
+  top_users: (UsageNumbers & { user_id: number | null; email: string })[];
+};
+export type Page<T> = { total: number; items: T[] };
+export type RequestLog = {
+  id: number; created_at: string; method: string; path: string; status: number;
+  duration_ms: number; user_id: number | null; email: string | null;
+};
+export type EventLog = {
+  id: number; created_at: string; level: string; source: string; message: string;
+  detail: string | null; user_id: number | null;
+};
+export type RunCall = {
+  id: number; created_at: string; model: string; status: string; prompt_tokens: number;
+  completion_tokens: number; latency_ms: number; error: string | null;
+};
+export type AgentRunRow = {
+  id: number; created_at: string; user_id: number | null; email: string | null;
+  conversation_id: number | null; question: string | null; question_chars: number;
+  tools: { name: string; ms: number; args?: string }[]; steps: number; outcome: string;
+  error: string | null; duration_ms: number | null; llm_calls: number; total_tokens: number;
+  calls?: RunCall[];
+};
+export type AdminUser = {
+  id: number; email: string; role: string; created_at: string; videos: number; chats: number;
+  tasks: number; tokens_30d: number; last_active: string | null;
+};
+export type AdminTask = {
+  id: number; user_id: number; email: string; type: string; title: string; status: string;
+  progress: string | null; error: string | null; created_at: string; finished_at: string | null;
+  seconds: number | null;
+};
+export type AdminVideo = {
+  id: number; title: string | null; source: string; youtube_video_id: string | null; status: string;
+  error_message: string | null; duration_sec: number | null; chunks: number | null; owners: number;
+  created_at: string;
+};
+
+export async function adminGet<T>(path: string, params: Record<string, string | number | undefined | null> = {}): Promise<T> {
+  const query = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") query.set(k, String(v));
+  const qs = query.toString();
+  const res = await authFetch(`/api/admin${path}${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
+export async function adminSend(method: "POST" | "PATCH", path: string, body?: unknown): Promise<void> {
+  const res = await authFetch(`/api/admin${path}`, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
 }

@@ -111,6 +111,23 @@ npm install
 npm run dev
 ```
 
+### Admin panel
+
+Users have a `role` (`user` or `admin`). Admins get an **Admin panel** item in the user menu (`#/admin`) with
+token usage and estimated cost, API request logs and errors, a trace of every chat question (tools used, steps,
+tokens), all background tasks and videos (cancel / retry / reprocess), and a users list where an admin can make
+others admin or remove it.
+
+To create the first admin, put their email in `Backend/.env` and register or restart:
+
+```
+ADMIN_EMAILS=you@example.com
+```
+
+That list only creates the first admin (while no admin exists yet); after that, roles are managed in the panel.
+Questions typed by users are not shown to admins unless `ADMIN_SHOW_QUESTIONS=true`. Set `LLM_PRICE_IN_PER_M` /
+`LLM_PRICE_OUT_PER_M` to get a cost estimate. Logs older than `LOG_RETENTION_DAYS` (30) are deleted automatically.
+
 ## Project structure
 
 ```

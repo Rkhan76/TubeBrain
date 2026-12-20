@@ -2,7 +2,7 @@
 export default function Logo({ size = 36 }: { size?: number }) {
   return (
     <span
-      className="inline-flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-rose-500 via-fuchsia-500 to-indigo-600 text-white shadow-lg shadow-indigo-500/30"
+      className="inline-flex shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-500 to-indigo-600 text-white shadow-lg shadow-indigo-500/30"
       style={{ width: size, height: size }}
     >
       <svg viewBox="0 0 24 24" className="h-[58%] w-[58%]" fill="currentColor">

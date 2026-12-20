@@ -2,17 +2,61 @@
 
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  /* Brand palette: soft teal (primary) + cyan (second accent), on cool slate neutrals.
+     Every "indigo-*" class in the app is the primary brand colour, so changing this scale re-themes everything. */
+  --color-indigo-50: #f0fdfa;
+  --color-indigo-100: #ccfbf1;
+  --color-indigo-200: #99f6e4;
+  --color-indigo-300: #5eead4;
+  --color-indigo-400: #2dd4bf;
+  --color-indigo-500: #14b8a6;
+  --color-indigo-600: #0e8a80;
+  --color-indigo-700: #0f766e;
+  --color-indigo-800: #115e59;
+  --color-indigo-900: #134e4a;
+  --color-indigo-950: #042f2e;
+  --color-fuchsia-500: #06b6d4;
 }
 
 body {
   @apply bg-slate-50 text-slate-900 antialiased;
+  font-feature-settings: "cv11", "ss01";
+  text-rendering: optimizeLegibility;
+}
+
+/* Thin, quiet scrollbars everywhere (the default chunky ones fight the layout) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(148 163 184 / 0.45) transparent;
+}
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgb(148 163 184 / 0.45);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgb(148 163 184 / 0.75);
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::selection {
+  background: rgb(20 184 166 / 0.25);
 }
 
 /* Soft colour glow behind the page, so it doesn't feel flat */
 .page-glow {
   background:
-    radial-gradient(60rem 30rem at 85% -10%, rgb(99 102 241 / 0.14), transparent 60%),
-    radial-gradient(45rem 25rem at -10% 0%, rgb(244 63 94 / 0.1), transparent 55%);
+    radial-gradient(48rem 24rem at 80% -12%, rgb(20 184 166 / 0.11), transparent 60%),
+    radial-gradient(36rem 20rem at -8% -4%, rgb(6 182 212 / 0.08), transparent 55%);
 }
 
 @keyframes toast-in {
@@ -32,7 +76,7 @@ body {
 /* Visible keyboard focus everywhere */
 button:focus-visible,
 a:focus-visible {
-  outline: 2px solid rgb(99 102 241);
+  outline: 2px solid rgb(20 184 166);
   outline-offset: 2px;
 }
 
@@ -87,20 +131,24 @@ a:focus-visible {
 .dark header.bg-white\/80 {
   background-color: rgb(11 18 32 / 0.8);
 }
+.dark .bg-white\/70,
+.dark .bg-white\/90 {
+  background-color: rgb(17 26 43 / 0.85);
+}
 
 /* soft tints: backgrounds */
 .dark .bg-indigo-50,
 .dark .bg-indigo-50\/60 {
-  background-color: rgb(99 102 241 / 0.14);
+  background-color: rgb(20 184 166 / 0.14);
 }
 .dark .bg-indigo-100,
 .dark .hover\:bg-indigo-50:hover {
-  background-color: rgb(99 102 241 / 0.22);
+  background-color: rgb(20 184 166 / 0.22);
 }
 .dark .bg-indigo-200,
 .dark .hover\:bg-indigo-100:hover,
 .dark .hover\:bg-indigo-200:hover {
-  background-color: rgb(99 102 241 / 0.32);
+  background-color: rgb(20 184 166 / 0.32);
 }
 .dark .bg-rose-50 {
   background-color: rgb(244 63 94 / 0.12);
@@ -114,19 +162,28 @@ a:focus-visible {
 .dark .bg-amber-100 {
   background-color: rgb(245 158 11 / 0.2);
 }
+.dark .bg-amber-50 {
+  background-color: rgb(245 158 11 / 0.1);
+}
+.dark .bg-emerald-50 {
+  background-color: rgb(16 185 129 / 0.12);
+}
 .dark .from-rose-50 {
   --tw-gradient-from: rgb(244 63 94 / 0.14);
 }
 .dark .to-indigo-50 {
-  --tw-gradient-to: rgb(99 102 241 / 0.14);
+  --tw-gradient-to: rgb(20 184 166 / 0.14);
 }
 
 /* soft tints: borders */
 .dark .border-indigo-200 {
-  border-color: rgb(99 102 241 / 0.4);
+  border-color: rgb(20 184 166 / 0.4);
 }
 .dark .border-rose-200 {
   border-color: rgb(244 63 94 / 0.4);
+}
+.dark .border-amber-200 {
+  border-color: rgb(245 158 11 / 0.4);
 }
 
 /* coloured text needs to be lighter on a dark background */
@@ -134,11 +191,11 @@ a:focus-visible {
 .dark .hover\:text-indigo-600:hover,
 .dark .marker\:text-indigo-500 *::marker,
 .dark .text-indigo-500 {
-  color: #818cf8;
+  color: #2dd4bf;
 }
 .dark .text-indigo-700,
 .dark .hover\:text-indigo-700:hover {
-  color: #a5b4fc;
+  color: #5eead4;
 }
 .dark .text-rose-600,
 .dark .hover\:text-rose-600:hover {
@@ -153,6 +210,7 @@ a:focus-visible {
 .dark .text-emerald-700 {
   color: #6ee7b7;
 }
-.dark .text-amber-700 {
+.dark .text-amber-700,
+.dark .text-amber-800 {
   color: #fcd34d;
 }

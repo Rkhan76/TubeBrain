@@ -11,9 +11,11 @@ import {
   type VideoStatus,
 } from "./api";
 import AddLink from "./AddLink";
+import Admin from "./Admin";
 import { useAuth } from "./auth";
 import Chat from "./Chat";
 import { formatDuration } from "./format";
+import { ChevronsLeftIcon, ChevronsRightIcon, SidebarIcon } from "./icons";
 import Library from "./Library";
 import Login from "./Login";
 import Logo from "./Logo";
@@ -30,6 +32,13 @@ const STEPS = [
   ["2", "We index it", "Transcript, chunks, embeddings"],
   ["3", "Ask anything", "Answers with timestamps"],
 ];
+
+const SIDEBAR_KEY = "tubebrain_sidebar";
+const SIDEBAR_WIDTH_KEY = "tubebrain_sidebar_width";
+const SIDEBAR_DEFAULT = 352;
+const SIDEBAR_WIDE = 560;
+const clampWidth = (w: number) => (w > SIDEBAR_DEFAULT ? SIDEBAR_WIDE : SIDEBAR_DEFAULT);
+const isDesktop = () => window.matchMedia("(min-width: 1024px)").matches;
 
 function VideoRow({ video, live }: { video: VideoInfo; live?: VideoStatus }) {
   // Use the new status/counts from polling if available, otherwise the one from /ingest (no counts yet)
@@ -55,12 +64,21 @@ function VideoRow({ video, live }: { video: VideoInfo; live?: VideoStatus }) {
 // Login screen until the user is logged in, then the app
 export default function App() {
   const { user } = useAuth();
-  return user ? (
+  // The admin panel lives at #/admin (there is no router in this app). The link is only shown to admins,
+  // and the server refuses every /admin request from anyone else, so this check is just for the screen.
+  const [hash, setHash] = useState(window.location.hash);
+  useEffect(() => {
+    const onChange = () => setHash(window.location.hash);
+    window.addEventListener("hashchange", onChange);
+    return () => window.removeEventListener("hashchange", onChange);
+  }, []);
+
+  if (!user) return <Login />;
+  if (hash === "#/admin" && user.is_admin) return <Admin />;
+  return (
     <PlayerProvider>
       <Dashboard />
     </PlayerProvider>
-  ) : (
-    <Login />
   );
 }
 
@@ -69,16 +87,30 @@ function Dashboard() {
   const [url, setUrl] = useState("");
   // Video ids selected in the Library (empty = all videos). Search is scoped by this.
   const [selected, setSelected] = useState<number[]>([]);
-  // A conversation is going on: chat gets 3/4 of the width, the library shrinks to a 1/4 sidebar
+  // A conversation is going on: the library marks which videos the chat is using
   const [chatActive, setChatActive] = useState(false);
-  // Chat panel size: bigger (grows once a chat starts) or smaller (stays at the normal size). Remembered.
-  const [chatWide, setChatWide] = useState(() => localStorage.getItem("chatWide") !== "0");
-  function toggleChatWide() {
-    setChatWide((w) => {
-      localStorage.setItem("chatWide", w ? "0" : "1");
-      return !w;
+  // The library sidebar. On a wide screen it is remembered; on a phone it is a drawer that starts closed.
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    const saved = localStorage.getItem(SIDEBAR_KEY);
+    return isDesktop() ? saved !== "0" : false;
+  });
+  function toggleSidebar() {
+    setSidebarOpen((open) => {
+      if (isDesktop()) localStorage.setItem(SIDEBAR_KEY, open ? "0" : "1");
+      return !open;
     });
   }
+  // Width of the sidebar on a wide screen: drag its right edge to change it (remembered)
+  const [sidebarWidth, setSidebarWidth] = useState(() =>
+    clampWidth(Number(localStorage.getItem(SIDEBAR_WIDTH_KEY)) || SIDEBAR_DEFAULT),
+  );
+  function changeWidth(w: number, save = true) {
+    const next = clampWidth(w);
+    setSidebarWidth(next);
+    if (save) localStorage.setItem(SIDEBAR_WIDTH_KEY, String(next));
+  }
+  const sidebarWide = sidebarWidth > SIDEBAR_DEFAULT;
+  const toggleWide = () => changeWidth(sidebarWide ? SIDEBAR_DEFAULT : SIDEBAR_WIDE);
   const [citedIds, setCitedIds] = useState<number[]>([]);
   const queryClient = useQueryClient();
   // 0..100 while a file is being sent to the server, null otherwise
@@ -100,7 +132,7 @@ function Dashboard() {
   const result = mutation.data;
 
   // Same query as the Library (shared cache). It decides the layout:
-  // no videos yet -> welcome screen; has videos -> a work screen that fits the window (no page scrolling)
+  // no videos yet -> welcome screen; has videos -> the workspace (library sidebar + chat)
   const videosQuery = useQuery({ queryKey: ["videos"], queryFn: fetchVideos });
   const hasVideos = (videosQuery.data?.length ?? 0) > 0;
   const showWelcome = videosQuery.isSuccess && !hasVideos;
@@ -186,34 +218,39 @@ function Dashboard() {
   );
 
   return (
-    <div
-      className={`page-glow flex min-h-screen flex-col ${hasVideos ? "lg:h-screen lg:overflow-hidden" : ""}`}
-    >
+    <div className={`flex h-screen flex-col ${showWelcome ? "page-glow" : ""}`}>
       {toast && <Toast toast={toast} onClose={closeToast} />}
-      <header className="z-20 shrink-0 border-b border-slate-200/70 bg-white/80 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-[1800px] items-center justify-between px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5">
-            <Logo />
-            <span className="text-lg font-semibold tracking-tight">TubeBrain</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <ThemeToggle />
-            <UserMenu email={user?.email ?? ""} onLogout={logout} />
-          </div>
+      <header className="z-30 flex h-14 shrink-0 items-center gap-2 border-b border-slate-200/80 bg-white/80 px-3 backdrop-blur sm:px-4">
+        {!showWelcome && (
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label={sidebarOpen ? "Hide library" : "Show library"}
+            title={sidebarOpen ? "Hide library" : "Show library"}
+            aria-pressed={sidebarOpen}
+            className={`flex h-9 w-9 items-center justify-center rounded-lg transition hover:bg-slate-100 ${
+              sidebarOpen ? "text-indigo-600" : "text-slate-600"
+            }`}
+          >
+            <SidebarIcon />
+          </button>
+        )}
+        <div className="flex items-center gap-2.5">
+          <Logo size={30} />
+          <span className="text-[17px] font-semibold tracking-tight">TubeBrain</span>
+        </div>
+        <div className="ml-auto flex items-center gap-1.5">
+          <ThemeToggle />
+          <UserMenu email={user?.email ?? ""} isAdmin={user?.is_admin} onLogout={logout} />
         </div>
       </header>
 
-      <main
-        className={`mx-auto flex w-full max-w-[1800px] flex-1 flex-col px-4 sm:px-6 lg:px-8 ${
-          hasVideos ? "pb-6 pt-6 lg:min-h-0" : "pb-16"
-        }`}
-      >
-        {/* Welcome: only for a brand-new library. After that the add-link bar is all that is left of it. */}
-        {showWelcome && (
-          <div className="mx-auto max-w-3xl pt-12 text-center">
+      {showWelcome ? (
+        <main className="flex-1 overflow-y-auto px-4 pb-16 sm:px-6">
+          <div className="mx-auto max-w-3xl pt-16 text-center sm:pt-24">
             <h1 className="text-4xl font-bold tracking-tight text-slate-900 sm:text-5xl">
               Ask your YouTube videos{" "}
-              <span className="bg-gradient-to-r from-rose-500 via-fuchsia-500 to-indigo-600 bg-clip-text text-transparent">
+              <span className="bg-gradient-to-r from-cyan-500 to-indigo-600 bg-clip-text text-transparent">
                 anything.
               </span>
             </h1>
@@ -222,69 +259,85 @@ function Dashboard() {
               questions, with clickable timestamps back to the exact moment.
             </p>
           </div>
-        )}
-
-        {showWelcome && (
           <section className="pb-10 pt-8">
             {addLink("hero")}
-            <ol className="mx-auto mt-8 grid max-w-2xl grid-cols-1 gap-3 text-left sm:grid-cols-3">
-                  {STEPS.map(([n, title, text]) => (
-                    <li key={n} className="flex items-start gap-3">
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">
-                        {n}
-                      </span>
-                      <div>
-                        <p className="text-sm font-semibold text-slate-800">{title}</p>
-                        <p className="text-xs text-slate-600">{text}</p>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+            <ol className="mx-auto mt-10 grid max-w-2xl grid-cols-1 gap-4 text-left sm:grid-cols-3">
+              {STEPS.map(([n, title, text]) => (
+                <li key={n} className="flex items-start gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-700">
+                    {n}
+                  </span>
+                  <div>
+                    <p className="text-sm font-semibold text-slate-800">{title}</p>
+                    <p className="mt-0.5 text-xs text-slate-600">{text}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
           </section>
-        )}
-
-        {/* Workspace. Chat starts at 40% and grows to 75% once a conversation begins. */}
-        <div
-          className={`grid flex-1 gap-6 transition-[grid-template-columns] duration-300 ease-out lg:min-h-0 ${
-            chatActive && chatWide ? "lg:grid-cols-[1fr_3fr]" : "lg:grid-cols-[2fr_3fr]"
-          }`}
-        >
-          <div className={`min-w-0 space-y-6 ${hasVideos ? "lg:min-h-0 lg:overflow-y-auto lg:pr-1" : ""}`}>
-            {result && (
-              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                <h2 className="text-base font-semibold text-slate-900">
-                  {result.kind === "playlist" ? "Playlist" : "Video"} added
-                </h2>
-                <p className="truncate text-sm text-slate-600">{result.title}</p>
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {doneCount} of {result.videos.length} video(s) processed
-                </p>
-                {statuses.isError && (
-                  <p className="mt-1 text-xs text-amber-700">
-                    Can’t refresh the status right now. Retrying…
-                  </p>
-                )}
-                <ul className="mt-3 space-y-2">
-                  {result.videos.map((v) => (
-                    <VideoRow key={v.id} video={v} live={liveById.get(v.id)} />
-                  ))}
-                </ul>
-              </section>
-            )}
-            <Library
-              addLink={showWelcome ? null : addLink("card")}
-              selected={selected}
-              onChange={setSelected}
-              chatActive={chatActive}
-              citedIds={citedIds}
+        </main>
+      ) : (
+        <div className="relative flex min-h-0 flex-1">
+          {/* Phone: the sidebar is a drawer, this dims the chat behind it */}
+          {sidebarOpen && (
+            <div
+              className="absolute inset-0 z-20 bg-slate-900/40 backdrop-blur-[1px] lg:hidden"
+              onClick={() => setSidebarOpen(false)}
+              aria-hidden
             />
-          </div>
+          )}
+          <aside
+            aria-label="Your library"
+            style={{ "--sw": `${sidebarWidth}px` } as React.CSSProperties}
+            className={`${sidebarOpen ? "flex" : "hidden"} absolute inset-y-0 left-0 z-30 w-[22rem] max-w-[90vw] flex-col border-r border-slate-200 bg-white shadow-2xl lg:relative lg:z-auto lg:w-[var(--sw)] lg:max-w-none lg:shrink-0 lg:bg-slate-50/60 lg:shadow-none`}
+          >
+            {/* Wider / narrower button on the right edge (wide screens only) */}
+            <button
+              type="button"
+              onClick={toggleWide}
+              aria-label={sidebarWide ? "Make the library narrower" : "Make the library wider"}
+              title={sidebarWide ? "Make narrower" : "Make wider"}
+              className="absolute -right-3 top-5 z-40 hidden h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-500 shadow-sm transition hover:border-indigo-300 hover:text-indigo-600 focus-visible:outline-2 focus-visible:outline-indigo-500 lg:flex"
+            >
+              {sidebarWide ? <ChevronsLeftIcon /> : <ChevronsRightIcon />}
+            </button>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="space-y-3 p-4 pb-3">
+                {addLink("card")}
+                {result && (
+                  <section className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      {result.kind === "playlist" ? "Playlist" : "Video"} added
+                    </h2>
+                    <p className="truncate text-xs text-slate-600">{result.title}</p>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {doneCount} of {result.videos.length} processed
+                    </p>
+                    {statuses.isError && (
+                      <p className="mt-1 text-xs text-amber-700">Can’t refresh the status right now. Retrying…</p>
+                    )}
+                    <ul className="mt-2 space-y-2">
+                      {result.videos.map((v) => (
+                        <VideoRow key={v.id} video={v} live={liveById.get(v.id)} />
+                      ))}
+                    </ul>
+                  </section>
+                )}
+              </div>
+              <Library
+                selected={selected}
+                onChange={setSelected}
+                chatActive={chatActive}
+                citedIds={citedIds}
+              />
+            </div>
+          </aside>
 
-          <div className="min-w-0 lg:min-h-0">
-            <Chat videoIds={selected} onActiveChange={setChatActive} wide={chatWide} onToggleWide={toggleChatWide} onCitedChange={setCitedIds} />
-          </div>
+          <main className="min-w-0 flex-1">
+            <Chat videoIds={selected} onActiveChange={setChatActive} onCitedChange={setCitedIds} />
+          </main>
         </div>
-      </main>
+      )}
     </div>
   );
 }

@@ -7,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.config import settings
 from app.core.security import create_access_token, hash_password, verify_password
 from app.db.models import User
 from app.db.session import get_db
@@ -35,6 +36,8 @@ class UserOut(BaseModel):
 
     id: int
     email: str
+    role: str
+    is_admin: bool
 
 
 class TokenOut(BaseModel):
@@ -45,7 +48,16 @@ class TokenOut(BaseModel):
 
 @router.post("/register", response_model=TokenOut, status_code=201)
 def register(body: Credentials, db: Session = Depends(get_db)):
-    user = User(email=body.email, password_hash=hash_password(body.password))
+    # The first admin: an email listed in ADMIN_EMAILS becomes admin as it registers (only while no admin
+    # exists yet, so a later change of that list can never make someone an admin behind the panel's back)
+    first_admin = body.email in settings.admin_email_set and not db.scalar(
+        select(User.id).where(User.role == "admin").limit(1)
+    )
+    user = User(
+        email=body.email,
+        password_hash=hash_password(body.password),
+        role="admin" if first_admin else "user",
+    )
     db.add(user)
     try:
         db.commit()
