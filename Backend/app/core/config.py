@@ -89,6 +89,10 @@ class Settings(BaseSettings):
     task_max_running_per_user: int = 3     # queued + running at once, per user
     task_daily_limit: int = 50             # tasks a user may start per 24 hours
     tasks_per_question: int = 3            # tasks one chat question may start
+    quiz_default_questions: int = 5        # questions in a quiz when the user does not say
+    quiz_max_questions: int = 10
+    quiz_passage_words: int = 350          # size of the transcript passage each question is made from
+    quiz_llm_max_tokens: int = 2500
     task_max_videos: int = 10              # videos in one task
     worker_max_steps: int = 6              # model turns of one worker agent
     task_llm_max_tokens: int = 6000        # notes/summaries are long; also covers gpt-oss "thinking" tokens

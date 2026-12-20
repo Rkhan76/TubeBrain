@@ -15,14 +15,18 @@ import re
 import time
 from collections.abc import Iterator
 
+from app.agent import quiz as quizzes
 from app.agent.core import tool_loop
 from app.agent.language import detect_language
 from app.agent.prompts import GENERAL_MARKER, NOT_FOUND_MARKER, orchestrator_prompt
 from app.agent.tools import ORCHESTRATOR_TOOLS, ToolContext
 from app.core import telemetry
 from app.core.config import settings
+from app.db.session import SessionLocal
 from app.providers.llm import ToolCall
 from app.retrieval.search import SearchHit
+
+QUIZ_TOOLS = ("start_quiz", "grade_answer", "quiz_control")
 
 GAVE_UP_ANSWER = "Sorry, I could not finish this answer. Please try asking it in a simpler way."
 
@@ -39,9 +43,11 @@ def _clean_history(history: list[dict[str, str]]) -> list[dict[str, str]]:
     return cleaned
 
 
-def _first_messages(question: str, history: list[dict[str, str]], allow_general: bool, language: str) -> list[dict]:
+def _first_messages(
+    question: str, history: list[dict[str, str]], allow_general: bool, language: str, quiz_note: str = ""
+) -> list[dict]:
     return [
-        {"role": "system", "content": orchestrator_prompt(allow_general)},
+        {"role": "system", "content": orchestrator_prompt(allow_general) + quiz_note},
         *_clean_history(history),
         {
             "role": "user",
@@ -93,12 +99,36 @@ def citation(n: int, hit: SearchHit) -> dict:
     }
 
 
+# The model is told to write a marker when the videos do not cover a question, but sometimes it only says so in
+# words ("the transcripts do not contain..."). This catches that, so the excerpts of an unrelated search
+# are not shown as "sources". Looked for only at the start of the answer.
+_NOT_COVERED = re.compile(
+    # "the videos/transcripts/excerpts do not ..."
+    r"\b(?:videos?|transcripts?|excerpts?|sources?)\s+(?:do(?:es)?\s*n[o']?t|don't|doesn't)\s+"
+    r"(?:contain|mention|cover|discuss|include|explain|address|say|have|talk|speak|describe|define)"
+    r"|\b(?:videos?|transcripts?|excerpts?)\s+(?:have|contain)\s+no\b"
+    # "... not found / not covered / could not find ... in the videos"
+    r"|\b(?:not|no|cannot|can't|couldn't)\b[^.\n]{0,40}?\b(?:find|found|covered|mentioned|discussed|available)\b"
+    r"|\bnot\b[^.\n]{0,40}?\bin\s+(?:the|your|these|those|selected)\s+(?:videos?|transcripts?|excerpts?)"
+    r"|nothing\s+(?:about|on|in)\b|\bno\s+(?:information|mention|relevant)"
+    r"|(?:nahi|nahin|नहीं)\s+(?:hai|hain|mila|mili|mile|है|हैं|मिला)",
+    re.IGNORECASE,
+)
+
+
+def says_not_covered(text: str) -> bool:
+    """True if the start of the answer says (in words) that the videos do not cover the question."""
+    return bool(_NOT_COVERED.search(text.strip()[:300]))
+
+
 def answer_citations(answer: str, hits: list[SearchHit]) -> list[dict]:
     """Citations for the video part of an answer (the part before [[GENERAL]])."""
     if NOT_FOUND_MARKER in answer:
         return []   # the model said the videos don't cover it: no sources to show
     video_part = answer.split(GENERAL_MARKER, 1)[0]
     numbers = cited_numbers(video_part, len(hits))
+    if not numbers and says_not_covered(video_part):
+        return []   # "not in the videos", just without the marker: the excerpts found are not the answer
     if not numbers and hits and video_part.strip():
         # The model used the videos but forgot the [n] marks: still show the best excerpts, so the user
         # gets timestamps. (Not when the whole answer is general knowledge or "not found".)
@@ -125,7 +155,12 @@ def run_agent(
     user_id comes from the login token and is only ever put into ToolContext, never shown to the LLM."""
     language = detect_language(question)
     ctx = ToolContext(user_id=user_id, scope=video_ids or None, language=language, conversation_id=conversation_id)
-    messages = _first_messages(question, history or [], allow_general, language)
+    # A quiz in progress: the model is told the current question (never its answer), so it knows what the
+    # user's message is for
+    with SessionLocal() as db:
+        playing = quizzes.active_quiz(db, user_id, conversation_id)
+        quiz_note = quizzes.active_note(playing) if playing else ""
+    messages = _first_messages(question, history or [], allow_general, language, quiz_note)
     answer_parts: list[str] = []
     shown_tasks: set[int] = set()
 
@@ -134,6 +169,7 @@ def run_agent(
     started = time.monotonic()
     run_id = telemetry.start_run(user_id, conversation_id, question)
     meta = {"user_id": user_id, "kind": "chat", "conversation_id": conversation_id, "run_id": run_id}
+    ctx.meta = meta   # quiz tools make their own LLM calls: they are logged to this run too
     trace: list[dict] = []
     tool_started = 0.0
     steps = 0
@@ -161,6 +197,12 @@ def run_agent(
                     # Arguments contain the user's own words (search queries), so only with the privacy switch on
                     **({"args": call.arguments[:300]} if settings.admin_show_questions else {}),
                 })
+                if call.name in QUIZ_TOOLS and ctx.quiz_ids:
+                    # Update the quiz bar (progress, score) right away
+                    with SessionLocal() as db:
+                        quiz = quizzes.get_quiz(db, user_id, ctx.quiz_ids[-1])
+                        if quiz:
+                            yield {"type": "quiz", "quiz": quizzes.quiz_out(quiz)}
                 if call.name == "start_task":
                     # Show the new task's card right away, while the answer is still being written
                     for task in ctx.started_tasks:
@@ -176,7 +218,9 @@ def run_agent(
             yield {"type": "delta", "text": answer}
         else:
             outcome = (
-                "not_found" if NOT_FOUND_MARKER in answer
+                "not_found" if NOT_FOUND_MARKER in answer or (
+                    GENERAL_MARKER not in answer and not cited_numbers(answer, len(ctx.hits)) and says_not_covered(answer)
+                )
                 else "general" if GENERAL_MARKER in answer
                 else "answered"
             )
@@ -185,6 +229,7 @@ def run_agent(
             "type": "done",
             "citations": answer_citations(answer, ctx.hits),
             "task_ids": list(dict.fromkeys(t["id"] for t in ctx.started_tasks)),
+            "quiz_ids": ctx.quiz_ids,
         }
     except GeneratorExit:
         if outcome == "error":   # still the default: the answer was not finished (tab closed, stop pressed)
@@ -213,4 +258,7 @@ def answer_question(
             parts.append(event["text"])
         elif event["type"] == "done":
             done = event
-    return {"answer": "".join(parts), "citations": done["citations"], "task_ids": done["task_ids"]}
+    return {
+        "answer": "".join(parts), "citations": done["citations"], "task_ids": done["task_ids"],
+        "quiz_ids": done.get("quiz_ids", []),
+    }

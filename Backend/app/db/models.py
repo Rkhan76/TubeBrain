@@ -84,6 +84,38 @@ class Message(Base):
     )
 
 
+class Quiz(Base):
+    """A quiz on the user's videos, played inside a chat: the agent asks one question at a time, the user
+    answers in the chat, and each answer is graded against a reference answer saved here when the questions
+    were made (so grading never needs a new search). The reference answers stay on the server until a
+    question has been answered or skipped.
+    status: active -> finished (all questions done) | stopped (the user ended it)"""
+    __tablename__ = "quizzes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    conversation_id: Mapped[int | None] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(200))
+    language: Mapped[str] = mapped_column(String(64))
+    video_ids: Mapped[list] = mapped_column(JSONB)
+    # [{"q": "...", "ref": "reference answer", "video_id": 1, "start_sec": 10.0, "end_sec": 60.0,
+    #   "evidence": "the transcript passage the question came from"}]
+    questions: Mapped[list] = mapped_column(JSONB)
+    # One entry per finished question, in order:
+    # {"i": 0, "answer": "...", "verdict": "correct|partial|wrong|skipped", "score": 1.0,
+    #  "feedback": "...", "missing": [...], "better": "..."}
+    results: Mapped[list] = mapped_column(JSONB, default=list)
+    status: Mapped[str] = mapped_column(String(16), default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class Task(Base):
     """One background job done by a worker agent (diagram, notes, summary).
 

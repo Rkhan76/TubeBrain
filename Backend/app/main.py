@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 from sqlalchemy import text
 
 from app.agent.tasks import recover_tasks
-from app.api import admin, auth, chat, ingest, playlists, search, tasks, upload, videos
+from app.api import admin, auth, chat, ingest, playlists, quizzes, search, tasks, upload, videos
 from app.core import telemetry
 from app.core.config import settings
 from app.core.security import decode_access_token
@@ -116,6 +116,7 @@ app.include_router(playlists.router)
 app.include_router(search.router)
 app.include_router(chat.router)
 app.include_router(tasks.router)
+app.include_router(quizzes.router)
 app.include_router(admin.router)
 
 

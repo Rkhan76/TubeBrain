@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { cancelTask, fetchTask, retryTask, type Citation, type Task } from "./api";
 import Markdown from "./Markdown";
+import DiagramViewer from "./DiagramViewer";
 import MermaidDiagram from "./MermaidDiagram";
 
 const LABELS: Record<Task["type"], string> = { diagram: "Diagram", notes: "Notes", summary: "Summary" };
@@ -101,8 +102,12 @@ export default function TaskCard({ id }: { id: number }) {
   const [busy, setBusy] = useState(false);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<string | null>(null);
+  // The drawn diagram, kept in state too so the full-page viewer shows the current (light/dark) version
+  const [svgMarkup, setSvgMarkup] = useState<string | null>(null);
+  const [fullScreen, setFullScreen] = useState(false);
   const onSvg = useCallback((svg: string) => {
     svgRef.current = svg;
+    setSvgMarkup(svg);
   }, []);
 
   const query = useQuery({
@@ -189,14 +194,16 @@ export default function TaskCard({ id }: { id: number }) {
         {task.status === "done" && task.type === "diagram" && task.result?.mermaid && (
           <div className="space-y-3">
             <div
-              className={`overflow-auto rounded-xl border border-slate-100 bg-slate-50/60 p-3 ${expanded ? "" : "max-h-[24rem]"}`}
+              onDoubleClick={() => svgMarkup && setFullScreen(true)}
+              title={svgMarkup ? "Double-click to open full screen" : undefined}
+              className="max-h-[24rem] overflow-auto rounded-xl border border-slate-100 bg-slate-50/60 p-3"
             >
               <MermaidDiagram code={task.result.mermaid} onSvg={onSvg} />
             </div>
             {task.result.caption && <p className="text-xs leading-5 text-slate-500">{task.result.caption}</p>}
             <div className="flex flex-wrap gap-2">
-              <button className={button} onClick={() => setExpanded((e) => !e)}>
-                {expanded ? "Collapse" : "Expand"}
+              <button className={button} disabled={!svgMarkup} onClick={() => setFullScreen(true)}>
+                Full screen
               </button>
               <button
                 className={button}
@@ -208,6 +215,14 @@ export default function TaskCard({ id }: { id: number }) {
                 Copy Mermaid code
               </button>
             </div>
+            {fullScreen && svgMarkup && (
+              <DiagramViewer
+                svg={svgMarkup}
+                title={task.title}
+                onClose={() => setFullScreen(false)}
+                onDownload={() => download(`${safeName(task.title)}.svg`, svgMarkup, "image/svg+xml")}
+              />
+            )}
           </div>
         )}
 

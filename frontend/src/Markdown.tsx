@@ -1,4 +1,5 @@
 import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 import type { Citation } from "./api";
 import { usePlayer } from "./Player";
@@ -13,9 +14,43 @@ export function normaliseCitations(text: string): string {
     .replace(/[\[【]\s*\d*\s*†?[^\]】\n]{0,24}$/, (tail) => (/†|【/.test(tail) ? "" : tail));
 }
 
+// The model sometimes writes a whole table on ONE line, without line breaks:
+//   "| Aspect | gRPC | REST | |------|------|------| | Speed | fast | slow | | Format | binary | JSON |"
+// Markdown only reads a table when every row is on its own line, so it would show up as a row of pipes.
+// Here the rows are cut apart again: the number of columns is the number of header cells before the
+// "|---|---|" row, and every row is that many cells, with one empty piece between two rows ("| |").
+export function repairTables(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  lines.forEach((line, at) => {
+    const cells = line.trim().startsWith("|") ? line.trim().split("|") : [];
+    const d = cells.findIndex((c, i) => i > 0 && /^\s*:?-{3,}:?\s*$/.test(c));
+    // d is where the "---" cells start; on a one-line table the cell before them is the empty piece between rows
+    if (d < 3 || cells[d - 1].trim() !== "") {
+      out.push(line);
+      return;
+    }
+    const columns = d - 2;
+    const rows: string[] = [];
+    let pos = 1;
+    while (pos < cells.length) {
+      const row = cells.slice(pos, pos + columns).map((c) => c.trim());
+      pos += columns;
+      if (row.every((c) => c === "")) break;   // the empty piece after the last pipe
+      while (row.length < columns) row.push("");   // a row still being streamed
+      rows.push("| " + row.join(" | ") + " |");
+      if (pos < cells.length && cells[pos].trim() === "") pos += 1;   // the empty piece between two rows
+    }
+    // A table needs a blank line before it when it follows a paragraph
+    if (at > 0 && lines[at - 1].trim() !== "" && out.length) out.push("");
+    out.push(...rows);
+  });
+  return out.join("\n");
+}
+
 // "[1]" or "[1, 3]" in the answer -> markdown links "#cite-1" that we draw as small chips below
 function withCitationLinks(text: string): string {
-  return normaliseCitations(text).replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_m, group: string) =>
+  return normaliseCitations(repairTables(text)).replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_m, group: string) =>
     group
       .split(",")
       .map((n) => `[${n.trim()}](#cite-${n.trim()})`)
@@ -29,6 +64,7 @@ export default function Markdown({ text, citations }: { text: string; citations:
   const { playOnClick } = usePlayer();
   return (
     <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
       components={{
         p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
         strong: ({ children }) => <strong className="font-semibold text-slate-900">{children}</strong>,

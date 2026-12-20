@@ -4,16 +4,19 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   deleteConversation,
   fetchConversation,
+  fetchActiveQuiz,
   fetchLatestConversation,
   fetchVideos,
   streamChat,
   type Citation,
   type Conversation,
+  type Quiz,
 } from "./api";
 import ChatHistory from "./ChatHistory";
 import { ArrowUpIcon, CheckIcon, CopyIcon, PlayIcon, PlusIcon, SparkleIcon, StopIcon } from "./icons";
 import Logo from "./Logo";
-import Markdown from "./Markdown";
+import Markdown, { normaliseCitations, repairTables } from "./Markdown";
+import QuizBar from "./QuizBar";
 import { usePlayer } from "./Player";
 import TaskCard from "./TaskCard";
 import Thumb from "./Thumb";
@@ -49,7 +52,8 @@ function splitAnswer(answer: string): { video: string; general: string | null } 
 // Plain text for "Copy answer": markers become words
 function plainAnswer(answer: string): string {
   const { video, general } = splitAnswer(answer);
-  return general === null ? video.trim() : `${video.trim()}\n\nGeneral knowledge (not from your videos):\n${general.trim()}`.trim();
+  const text = general === null ? video.trim() : `${video.trim()}\n\nGeneral knowledge (not from your videos):\n${general.trim()}`.trim();
+  return normaliseCitations(repairTables(text));
 }
 
 const ALLOW_GENERAL_KEY = "tubebrain_allow_general";
@@ -161,6 +165,27 @@ export default function Chat({
     conversationId.current = id;
     setActiveConv(id);
   }
+  // The quiz being played in this chat (shown as a bar above the question box)
+  const [quiz, setQuiz] = useState<Quiz | null>(null);
+  // Opening another chat (or coming back after a refresh) brings back its quiz, if one is still going on.
+  // A new chat has none. (Not run on the first answer of a new chat: the quiz event already set it.)
+  useEffect(() => {
+    if (activeConv === null) {
+      setQuiz(null);
+      return;
+    }
+    let cancelled = false;
+    fetchActiveQuiz(activeConv)
+      .then((q) => {
+        if (!cancelled && q) setQuiz(q);
+      })
+      .catch(() => {
+        /* no quiz bar is not an error */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConv]);
 
   // Saved messages come in pairs: question, then its answer
   function turnsOf(conv: Conversation): Turn[] {
@@ -301,6 +326,8 @@ export default function Chat({
                 t.id === id && !t.taskIds.includes(event.task.id) ? { ...t, taskIds: [...t.taskIds, event.task.id] } : t,
               ),
             );
+          } else if (event.type === "quiz") {
+            setQuiz(event.quiz);
           } else if (event.type === "delta") {
             setTurns((prev) =>
               prev.map((t) =>
@@ -515,6 +542,7 @@ export default function Chat({
 
       <form onSubmit={handleSubmit} className="shrink-0 px-4 pb-3 pt-1 sm:px-6">
         <div className="mx-auto w-full max-w-3xl">
+          {quiz && <QuizBar quiz={quiz} busy={busy} onSend={(text) => void ask(text)} onClose={() => setQuiz(null)} />}
           <div
             className={`rounded-2xl border bg-white shadow-lg shadow-slate-900/5 transition focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-500/10 ${
               canAsk ? "border-slate-300" : "border-slate-200 bg-slate-50"
@@ -533,7 +561,13 @@ export default function Chat({
                   void ask(message.trim());
                 }
               }}
-              placeholder={canAsk ? "Ask anything about your videos…" : "Waiting for a ready video…"}
+              placeholder={
+                canAsk
+                  ? quiz?.status === "active"
+                    ? "Type your answer…"
+                    : "Ask anything about your videos…"
+                  : "Waiting for a ready video…"
+              }
               maxLength={1000}
               className="block max-h-40 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] outline-none placeholder:text-slate-500 disabled:cursor-not-allowed"
             />

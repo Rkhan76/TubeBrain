@@ -8,16 +8,21 @@ async function renderMermaid(id: string, code: string, dark: boolean): Promise<s
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: "strict",
-    theme: dark ? "dark" : "base",
+    // "base" in both modes: mermaid's own "dark" theme would bring back its purple
+    theme: "base",
     // Diagrams use the brand teal instead of mermaid's default purple
     themeVariables: dark
       ? {
+          darkMode: true,
+          background: "#111a2b",
           primaryColor: "#134e4a",
           primaryBorderColor: "#2dd4bf",
           primaryTextColor: "#ccfbf1",
+          textColor: "#ccfbf1",
           lineColor: "#5eead4",
           secondaryColor: "#164e63",
           tertiaryColor: "#0f2f2d",
+          edgeLabelBackground: "#0f2f2d",
         }
       : {
           primaryColor: "#ccfbf1",

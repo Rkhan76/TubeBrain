@@ -48,6 +48,7 @@ class ChatResponse(BaseModel):
     answer: str
     citations: list[CitationOut]
     task_ids: list[int] = []   # background tasks this answer started (poll them at /tasks)
+    quiz_ids: list[int] = []
     conversation_id: int
 
 
@@ -176,7 +177,8 @@ def chat(
             user.id, question, body.video_ids, history, body.allow_general, body.conversation_id
         )
         conversation_id = conversations.save_turn(
-            db, user.id, body.conversation_id, question, result["answer"], result["citations"], result["task_ids"]
+            db, user.id, body.conversation_id, question, result["answer"], result["citations"], result["task_ids"],
+            result["quiz_ids"],
         )
         return {**result, "conversation_id": conversation_id}
     except LLMRateLimited as e:
@@ -215,7 +217,7 @@ def chat_stream(body: ChatRequest, user: User = Depends(get_current_user)):
                     with SessionLocal() as db:
                         event["conversation_id"] = conversations.save_turn(
                             db, user_id, body.conversation_id, question, "".join(parts),
-                            event["citations"], event["task_ids"],
+                            event["citations"], event["task_ids"], event["quiz_ids"],
                         )
                 yield _sse(event)
         except LLMRateLimited as e:

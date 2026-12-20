@@ -1,6 +1,7 @@
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from app.agent import quiz as quizzes
 from app.db.models import Conversation, Message, Task
 
 
@@ -36,6 +37,7 @@ def save_turn(
     answer: str,
     citations: list[dict],
     task_ids: list[int] | None = None,
+    quiz_ids: list[int] | None = None,
 ) -> int:
     """Saves the question and its answer together (a failed or stopped answer leaves no half turn).
     Creates the conversation on the first turn. Returns the conversation id.
@@ -61,6 +63,8 @@ def save_turn(
             .values(conversation_id=conv.id)
         )
         db.commit()
+    if quiz_ids:
+        quizzes.link_to_conversation(db, user_id, quiz_ids, conv.id)
     return conv.id
 
 

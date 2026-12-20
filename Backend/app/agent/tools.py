@@ -31,7 +31,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
-from app.agent import tasks
+from app.agent import quiz, tasks
 from app.core.config import settings
 from app.db.crud import user_video_ids
 from app.db.models import Video, VideoSummary
@@ -64,6 +64,8 @@ class ToolContext:
     hits: list[SearchHit] = field(default_factory=list)
     calls_made: set[str] = field(default_factory=set)
     started_tasks: list[dict] = field(default_factory=list)   # tasks started in this question (for the UI)
+    quiz_ids: list[int] = field(default_factory=list)         # quizzes started or played in this question
+    meta: dict | None = None         # whose LLM calls these are (for the admin usage log): {"user_id", "kind", "run_id"...}
     _keys: dict[str, int] = field(default_factory=dict)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -80,7 +82,7 @@ class ToolContext:
         """Same user and the SAME excerpt numbering, different video scope. For parallel workers of one task."""
         return ToolContext(
             user_id=self.user_id, scope=scope, language=self.language, conversation_id=self.conversation_id,
-            hits=self.hits, _keys=self._keys, _lock=self._lock,
+            meta=self.meta, hits=self.hits, _keys=self._keys, _lock=self._lock,
         )
 
 
@@ -162,11 +164,53 @@ SCHEMAS = {
         "description": "Cancel a queued or running background task, when the user asks to stop it.",
         "parameters": {"type": "object", "properties": {"task_id": {"type": "integer"}}, "required": ["task_id"]},
     },
+    "start_quiz": {
+        "description": (
+            "Start a quiz on the user's videos, played in this chat: it makes the questions and returns the FIRST one. "
+            "Use it when the user wants to be quizzed or tested ('ask me questions', 'quiz me', 'I watched this, test me'). "
+            "No search is needed first. Starting a new quiz ends the one in progress."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {
+                    "type": "string",
+                    "description": "Only if the user wants questions about one topic, e.g. 'caching'. Empty = the whole video(s).",
+                },
+                "count": {"type": "integer", "description": "How many questions. Default 5, at most 10."},
+                "video_ids": {
+                    **_VIDEO_IDS,
+                    "description": "Videos to quiz on (ids from list_videos). Empty = the user's selected videos.",
+                },
+            },
+        },
+    },
+    "grade_answer": {
+        "description": (
+            "Grade the user's answer to the current quiz question (only while a quiz is in progress). Pass their "
+            "answer exactly as they wrote it. Returns the verdict, feedback, what was missing, a better answer and "
+            "the next question."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"answer": {"type": "string", "description": "The user's answer, word for word."}},
+            "required": ["answer"],
+        },
+    },
+    "quiz_control": {
+        "description": "Skip the current quiz question (shows its answer) or stop the quiz, when the user asks to.",
+        "parameters": {
+            "type": "object",
+            "properties": {"action": {"type": "string", "enum": ["skip", "stop"]}},
+            "required": ["action"],
+        },
+    },
 }
 
 ORCHESTRATOR_TOOLS = (
     "search_transcripts", "list_videos", "get_video_summary",
     "start_task", "list_tasks", "get_task_status", "cancel_task",
+    "start_quiz", "grade_answer", "quiz_control",
 )
 WORKER_TOOLS = ("search_transcripts",)
 
@@ -198,6 +242,20 @@ class StartTaskArgs(BaseModel):
 
 class TaskArgs(BaseModel):
     task_id: int
+
+
+class StartQuizArgs(BaseModel):
+    topic: str = Field(default="", max_length=200)
+    count: int | None = Field(default=None, ge=1, le=50)
+    video_ids: list[int] | None = Field(default=None, max_length=50)
+
+
+class GradeArgs(BaseModel):
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class QuizControlArgs(BaseModel):
+    action: Literal["skip", "stop"]
 
 
 # ---------- 3. The tools themselves ----------
@@ -379,6 +437,127 @@ def _cancel_task(ctx: ToolContext, args: TaskArgs) -> str:
         return f"Now: {_describe(tasks.task_out(task))}" if task else "No such task for this user."
 
 
+# ---------- quizzes (the logic is in quiz.py; here: user context, video checks and the text the model sees) ----------
+
+def _touch_quiz(ctx: ToolContext, quiz_id: int) -> None:
+    if quiz_id not in ctx.quiz_ids:
+        ctx.quiz_ids.append(quiz_id)
+
+
+def _start_quiz(ctx: ToolContext, args: StartQuizArgs) -> str:
+    wanted, error = _narrow(ctx, args.video_ids)
+    if error:
+        return "Error: " + error
+    with SessionLocal() as db:
+        query = select(Video).where(Video.id.in_(user_video_ids(ctx.user_id)), Video.status == "ready")
+        if wanted:
+            query = query.where(Video.id.in_(wanted))
+        videos = list(db.scalars(query.order_by(Video.created_at)))
+    if wanted:
+        missing = sorted(set(wanted) - {v.id for v in videos})
+        if missing:
+            return f"Error: videos {missing} are not in the user's library or not ready yet. Check list_videos."
+    if not videos:
+        return "Error: the user has no ready videos."
+    if len(videos) > settings.task_max_videos:
+        return (
+            f"Error: that is {len(videos)} videos; a quiz can use at most {settings.task_max_videos}. "
+            "Ask the user which videos to use, then pass their video_ids."
+        )
+
+    count = min(args.count or settings.quiz_default_questions, settings.quiz_max_questions)
+    try:
+        out, replaced = quiz.create_quiz(
+            ctx.user_id, ctx.conversation_id, videos, " ".join(args.topic.split()), count, ctx.language, ctx.meta
+        )
+    except quiz.QuizError as e:
+        return f"Error: {e}"
+    _touch_quiz(ctx, out["id"])
+    return (
+        f"Quiz started: {out['total']} questions"
+        + (f" (the quiz in progress, '{replaced}', was ended)" if replaced else "")
+        + ". Reply to the user in their language: one short line saying the quiz has started and that they can answer "
+        "in their own words (they can also say 'skip' or 'stop'), then the first question EXACTLY as written below. "
+        "Do not add hints or the answer.\n"
+        f"Question 1 of {out['total']}: {out['questions'][0]['q']}"
+    )
+
+
+def _grade_text(ctx: ToolContext, res: dict) -> str:
+    """The grading result as text for the chat model. The source passage is registered as a citable excerpt,
+    so the feedback can cite the video time like [3]."""
+    r, quiz_state = res["result"], res["quiz"]
+    with SessionLocal() as db:
+        video = db.get(Video, res["evidence"]["video_id"])
+    n = ctx.add_hit(
+        f"quiz:{quiz_state['id']}:{res['index']}",
+        make_hit(video, -1, res["evidence"]["evidence"], res["evidence"]["start_sec"], res["evidence"]["end_sec"]),
+    ) if video else None
+    cite = f" [{n}]" if n else ""
+
+    lines = [f"Question {res['index'] + 1} of {quiz_state['total']}: {r['verdict'].upper()} (score {r['score']:g} of 1)."]
+    if r["verdict"] == "skipped":
+        lines.append(f"The answer was: {res['reference']}{cite}")
+    else:
+        lines.append(f"Feedback: {r['feedback']}")
+        if r["missing"]:
+            lines.append("Missing: " + "; ".join(r["missing"]))
+        if r["wrong"]:
+            lines.append("Wrong: " + "; ".join(r["wrong"]))
+        if r["outside_video"]:
+            lines.append("Note: part of the answer is true but not said in the video (say so).")
+        lines.append(f"Better answer: {r['better']}{cite}")
+    lines.append(f"Score so far: {quiz_state['points']:g} of {quiz_state['answered']} answered.")
+
+    if res["next"]:
+        lines.append(
+            "Now tell the user the verdict honestly (do not soften or change it), show the feedback, what was missing "
+            "and the better answer (end it with the number in brackets, like [3], without writing the word 'citation'), then ask "
+            "the next question EXACTLY as written:\n"
+            f"Question {quiz_state['answered'] + 1} of {quiz_state['total']}: {res['next']}"
+        )
+    else:
+        total = quiz_state["total"]
+        pct = round(100 * quiz_state["points"] / total) if total else 0
+        marks = ", ".join(
+            f"{i + 1}: {q.get('verdict', '?')}" for i, q in enumerate(quiz_state["questions"])
+        )
+        missed = [m for q in quiz_state["questions"] for m in q.get("missing", [])][:6]
+        lines.append(
+            f"QUIZ FINISHED. Final score: {quiz_state['points']:g} of {total} ({pct}%). Per question: {marks}."
+            + (f" Points the user missed: {'; '.join(missed)}." if missed else "")
+            + "\nTell the user the verdict honestly with the feedback and the better answer (end it with the [n] number), then give the final "
+            "score and 2 or 3 specific things to revise, based on what they missed. Offer another quiz."
+        )
+    return "\n".join(lines)
+
+
+def _grade_answer(ctx: ToolContext, args: GradeArgs) -> str:
+    try:
+        res = quiz.grade(ctx.user_id, ctx.conversation_id, args.answer, ctx.meta)
+    except quiz.QuizError as e:
+        return f"Error: {e}"
+    _touch_quiz(ctx, res["quiz"]["id"])
+    return _grade_text(ctx, res)
+
+
+def _quiz_control(ctx: ToolContext, args: QuizControlArgs) -> str:
+    try:
+        if args.action == "skip":
+            res = quiz.skip(ctx.user_id, ctx.conversation_id)
+            _touch_quiz(ctx, res["quiz"]["id"])
+            return _grade_text(ctx, res)
+        state = quiz.stop(ctx.user_id, ctx.conversation_id)
+    except quiz.QuizError as e:
+        return f"Error: {e}"
+    _touch_quiz(ctx, state["id"])
+    return (
+        f"The quiz was stopped. Score: {state['points']:g} of {state['answered']} answered "
+        f"({state['total'] - state['answered']} questions left). Tell the user it is stopped, with their score, "
+        "and that they can start a new one any time."
+    )
+
+
 # Registry: tool name -> (argument model, function). Nothing outside this dict can ever run.
 TOOLS: dict[str, tuple[type[BaseModel], Callable[[ToolContext, BaseModel], str]]] = {
     "search_transcripts": (SearchArgs, _search_transcripts),
@@ -388,6 +567,9 @@ TOOLS: dict[str, tuple[type[BaseModel], Callable[[ToolContext, BaseModel], str]]
     "list_tasks": (NoArgs, _list_tasks),
     "get_task_status": (TaskArgs, _get_task_status),
     "cancel_task": (TaskArgs, _cancel_task),
+    "start_quiz": (StartQuizArgs, _start_quiz),
+    "grade_answer": (GradeArgs, _grade_answer),
+    "quiz_control": (QuizControlArgs, _quiz_control),
 }
 
 

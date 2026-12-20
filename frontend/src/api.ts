@@ -299,13 +299,43 @@ export async function retryTask(id: number): Promise<Task> {
   return (await sendJson(`/api/tasks/${id}/retry`, "POST")).json();
 }
 
+// A quiz played in the chat (matches quiz_out in Backend/app/agent/quiz.py). The answer to a question is only
+// included once that question is finished.
+export type QuizQuestion = {
+  state: "done" | "current" | "pending";
+  q?: string; // not sent for questions that have not come up yet
+  verdict?: "correct" | "partial" | "wrong" | "skipped";
+  score?: number;
+  answer?: string;
+  feedback?: string;
+  missing?: string[];
+  better?: string;
+};
+export type Quiz = {
+  id: number;
+  title: string;
+  status: "active" | "finished" | "stopped";
+  total: number;
+  answered: number;
+  points: number;
+  questions: QuizQuestion[];
+};
+
+// The quiz being played in a chat, or null
+export async function fetchActiveQuiz(conversationId: number): Promise<Quiz | null> {
+  const res = await authFetch(`/api/conversations/${conversationId}/quiz`);
+  if (!res.ok) throw new Error(await errorMessage(res));
+  return res.json();
+}
+
 // Events coming from /chat/stream (run_agent in Backend/app/agent/loop.py)
 export type ChatEvent =
   | { type: "status"; stage: "thinking"; step: number } // the agent is deciding what to do
   | { type: "status"; stage: "tool"; tool: string; query?: string; task_type?: string } // a tool is running
   | { type: "task"; task: Task } // a background task was started (show its card now)
+  | { type: "quiz"; quiz: Quiz } // a quiz started, or moved on after an answer (update the quiz bar)
   | { type: "delta"; text: string } // next chunk of the answer
-  | { type: "done"; citations: Citation[]; task_ids: number[]; conversation_id: number } // answer complete
+  | { type: "done"; citations: Citation[]; task_ids: number[]; quiz_ids?: number[]; conversation_id: number } // answer complete
   | { type: "error"; message: string };
 
 // Reads the answer in chunks. Calls onEvent for every event.
